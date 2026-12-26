@@ -28,6 +28,15 @@ describe("redact", () => {
     expect(redact("agnts_abc")).toBe("agnts_abc");
   });
 
+  it("keeps a developer app client ID readable and still redacts lookalikes", () => {
+    const hex = "8c".repeat(16);
+    expect(redact(`app agnts_client_${hex}.`)).toBe(`app agnts_client_${hex}.`);
+    expect(containsSecret(`agnts_client_${hex}`)).toBe(false);
+    expect(redact(`agnts_client_${hex}ab`)).toBe("agnts_client_8c8c…");
+    expect(redact(`agnts_client_secret_${hex}`)).toBe("agnts_client_secret_8c8c…");
+    expect(redact(`agnts_secret_${hex}`)).toBe("agnts_secret_8c8c…");
+  });
+
   it("redacts JWT shapes", () => {
     expect(redact(`token ${jwt} end`)).toBe("token eyJ…[jwt] end");
   });

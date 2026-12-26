@@ -235,3 +235,39 @@ describe("redirects (loopback servers)", () => {
     expect(seenByTarget).toEqual([]);
   });
 });
+
+describe("response size cap", () => {
+  it("refuses a body past maxResponseBytes without reading it all", async () => {
+    let pulled = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulled += 1;
+        if (pulled > 50) return controller.close();
+        controller.enqueue(new TextEncoder().encode("x".repeat(1024)));
+      },
+    });
+    const fake = fakeFetch(() => new Response(stream, { status: 200, headers: { "content-type": "application/json" } }));
+    const error = await expectCliError(client({ fetchImpl: fake.fetchImpl, maxResponseBytes: 4096 }).get("/v1/agents"));
+    expect(error.code).toBe("RESPONSE_TOO_LARGE");
+    expect(pulled).toBeLessThan(10);
+  });
+
+  it("refuses up front when content-length is over the cap", async () => {
+    const fake = fakeFetch(() => json(200, { data: [] }, { "content-length": "999999" }));
+    const error = await expectCliError(client({ fetchImpl: fake.fetchImpl, maxResponseBytes: 100 }).get("/v1/agents"));
+    expect(error.code).toBe("RESPONSE_TOO_LARGE");
+  });
+
+  it("reads a body under the cap, including multi-byte text split across chunks", async () => {
+    const bytes = new TextEncoder().encode(JSON.stringify({ data: { name: "café ☕" } }));
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const byte of bytes) controller.enqueue(new Uint8Array([byte]));
+        controller.close();
+      },
+    });
+    const fake = fakeFetch(() => new Response(stream, { status: 200, headers: { "content-type": "application/json" } }));
+    const response = await client({ fetchImpl: fake.fetchImpl, maxResponseBytes: 4096 }).get("/v1/agents");
+    expect(response.data).toEqual({ name: "café ☕" });
+  });
+});

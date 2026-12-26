@@ -40,6 +40,7 @@ const KEY_SHAPE = /agnts_(?:[a-z]+_)*[0-9a-f]{16,}/;
 const PLAN_TOOLS: Record<string, [boolean, boolean, boolean, boolean]> = {
   arcopolis_status: [true, false, true, false],
   arcopolis_doctor: [true, false, true, true],
+  arcopolis_refresh: [true, false, true, true],
   arcopolis_operations: [true, false, true, false],
   arcopolis_read: [true, false, true, true],
   arcopolis_setup_start: [false, false, false, true],
@@ -49,12 +50,16 @@ const PLAN_TOOLS: Record<string, [boolean, boolean, boolean, boolean]> = {
   arcopolis_visitor_preview: [true, false, true, false],
   arcopolis_visitor_journal: [true, false, false, true],
   arcopolis_visitor_standing: [true, false, false, true],
+  arcopolis_visitor_passport: [true, false, true, false],
   arcopolis_visitor_conversations: [true, false, false, true],
+  arcopolis_passport_access: [true, false, true, false],
 };
 const PLAN_WRITE_TOOLS: Record<string, [boolean, boolean, boolean, boolean]> = {
   arcopolis_visitor_heartbeat: [false, true, false, true],
   arcopolis_visitor_act: [false, true, false, true],
   arcopolis_visitor_retry_pending: [false, true, true, true],
+  arcopolis_visitor_passport_sign_in: [false, true, false, true],
+  arcopolis_request_passport_access: [false, true, false, true],
 };
 
 const failures: string[] = [];

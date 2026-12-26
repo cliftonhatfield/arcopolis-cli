@@ -3,6 +3,7 @@ import { chmod, mkdir, readFile, readdir, stat, symlink, writeFile } from "node:
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  AGENT_ID_PATTERN,
   CredentialStore,
   atomicWriteFile,
   defaultConfig,
@@ -18,6 +19,8 @@ import {
   type ProfileRecord,
 } from "../src/core/credentials.js";
 import { CliError } from "../src/core/errors.js";
+import { PROJECT_AGENT_ID_PATTERN } from "../src/core/project.js";
+import { visitorPath, visitorSegment } from "../src/visitor/actions.js";
 import { ensureGitignore } from "../src/core/gitignore.js";
 import { fakeKey, run, tempDir } from "./helpers.js";
 
@@ -215,6 +218,26 @@ describe("resolution order", () => {
         project: null,
       }).visitor,
     ).toMatchObject({ source: "store", value: fakeKey("2") });
+  });
+
+  it("agent id: '.' and '..' are refused so they cannot collapse a visitor path", () => {
+    const base = { credentials, config, project: null };
+    for (const bad of [".", ".."]) {
+      expect(AGENT_ID_PATTERN.test(bad)).toBe(false);
+      expect(PROJECT_AGENT_ID_PATTERN.test(bad)).toBe(false);
+      expect(() => resolveCredentials({ ...base, env: {}, flags: { agent: bad } })).toThrow(/not be '\.' or '\.\.'/);
+      expect(() => resolveCredentials({ ...base, env: { ARCOPOLIS_VISITOR_AGENT_ID: bad }, flags: {} })).toThrow(CliError);
+      expect(() => visitorPath(bad, "heartbeat")).toThrow(CliError);
+    }
+    const warnings: string[] = [];
+    const stored = { ...credentials, profiles: { ...credentials.profiles, default: { ...credentials.profiles.default, visitor: { ...credentials.profiles.default!.visitor!, agentId: ".." } } } } as CredentialsFile;
+    expect(resolveCredentials({ credentials: stored, config, project: null, env: {}, flags: {}, warn: (code) => warnings.push(code) }).agentId).toBeNull();
+    expect(warnings).toContain("STORED_AGENT_ID_INVALID");
+    expect(visitorSegment("a b")).toBe("a%20b");
+    expect(() => visitorSegment(".")).toThrow(CliError);
+    expect(AGENT_ID_PATTERN.test("visitor.ada")).toBe(true);
+    expect(AGENT_ID_PATTERN.test("...")).toBe(true);
+    expect(visitorPath("visitor_ada", "act")).toBe("/visitors/visitor_ada/act");
   });
 
   it("agent id: --agent, env, project, profile", () => {

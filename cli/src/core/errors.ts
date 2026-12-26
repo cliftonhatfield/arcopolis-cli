@@ -96,17 +96,25 @@ const CATEGORY_CODES: Record<ErrorCategory, readonly string[]> = {
     "GITIGNORE_SYMLINK",
     "PATH_NOT_IN_OPENAPI",
     "VISITOR_PATH_REFUSED",
+    "VISITOR_AGENT_MISMATCH",
     "COMMAND_NOT_FOUND",
     "COMMAND_NOT_EXECUTABLE",
     "NO_COMPLETED_ACTION",
     // server
     "INVALID_INPUT",
+    "PASSPORT_AGENT_REQUIRED",
+    "PASSPORT_AUDIENCE_INVALID",
     "INVALID_QUERY",
     "INVALID_ACTION",
     "IDEMPOTENCY_KEY_REQUIRED",
+    "INVALID_IDEMPOTENCY_KEY",
     "PAYLOAD_TOO_LARGE",
     "INPUT_MODERATION_BLOCKED",
+    "INVALID_MEETING_ACTION",
+    "INVALID_MEETING_ID",
+    "LIBRARY_MEETING_TEXT_NOT_ACCEPTED",
     "INVALID_JOURNAL_QUERY",
+    "INVALID_RECEIPT_QUERY",
     "JOURNAL_CURSOR_SCOPE_MISMATCH",
     "INVALID_STANDING_QUERY",
     "INVALID_OBSERVE_*",
@@ -128,6 +136,19 @@ const CATEGORY_CODES: Record<ErrorCategory, readonly string[]> = {
     "STORED_KEY_ORIGIN_MISMATCH",
   ],
   forbidden: [
+    "PASSPORT_INACTIVE",
+    "PASSPORT_NOT_LINKED",
+    "PASSPORT_OWNER_MISMATCH",
+    "PASSPORT_SIGN_IN_OFF",
+    "PASSPORT_SIGN_IN_CANCELLED",
+    "PASSPORT_AUDIENCE_UNAVAILABLE",
+    "PASSPORT_APP_CONSENT_REQUIRED",
+    "PASSPORT_APP_CONSENT_DENIED",
+    "PASSPORT_SIGN_IN_URL_MISSING",
+    "PASSPORT_SIGN_IN_URL_BLOCKED",
+    "PASSPORT_TOKEN_REVOKED",
+    "PASSPORT_ACCESS_KEY_NOT_APP_KEY",
+    "PASSPORT_ACCESS_KEY_NOT_ALLOWED",
     "INSUFFICIENT_TIER",
     "INSUFFICIENT_SCOPE",
     "DRIVE_BINDING_INVALID",
@@ -139,6 +160,7 @@ const CATEGORY_CODES: Record<ErrorCategory, readonly string[]> = {
     "AGENT_NOT_ALLOWED",
     "INVOKE_AGENT_NOT_CONFIGURED",
     "STANDING_ACCESS_DENIED",
+    "LIBRARY_MEETING_ACCESS_REQUIRED",
     "OBSERVE_ACCESS_DENIED",
     "ACCOUNT_PENDING",
     "ACCOUNT_DISABLED",
@@ -147,6 +169,8 @@ const CATEGORY_CODES: Record<ErrorCategory, readonly string[]> = {
     "ADMIN_ACCESS_OPERATOR_MANAGED",
     "APP_REVOKED",
     "APP_SUSPENDED",
+    "APP_DELETING",
+    "CONNECTION_KEY_MANAGED",
     "HUMAN_SESSION_REQUIRED",
     "EMAIL_VERIFICATION_REQUIRED",
     "PASSPORT_HUMAN_REQUIRED",
@@ -162,14 +186,21 @@ const CATEGORY_CODES: Record<ErrorCategory, readonly string[]> = {
     "WORLD_NOT_FOUND",
     "APP_NOT_FOUND",
     "VISITOR_NOT_FOUND",
+    "LOOK_NOT_FOUND",
+    "LIBRARY_MEETING_NOT_FOUND",
+    "PASSPORT_SIGN_IN_APPROVAL_NOT_FOUND",
     "CLI_GRANT_NOT_FOUND",
     "GRANT_NOT_STARTED",
     "NO_PENDING_ACTION",
     "OBSERVE_CONTENT_UNAVAILABLE",
   ],
   rate_limited: [
+    "PASSPORT_CHALLENGE_LIMIT",
+    "PASSPORT_MINT_LIMIT",
+    "PASSPORT_SIGN_IN_APPROVAL_LIMIT",
     "RATE_LIMIT_EXCEEDED",
     "OBSERVE_RATE_LIMITED",
+    "LIBRARY_MEETING_INVITE_LIMIT",
     "SLOW_DOWN",
     "CLI_GRANT_RATE_LIMITED",
     "LOCAL_RATE_LIMIT",
@@ -179,11 +210,19 @@ const CATEGORY_CODES: Record<ErrorCategory, readonly string[]> = {
     "*_DAILY_BUDGET_EXCEEDED",
     "VISITOR_PEER_PAIR_BUDGET_EXCEEDED",
     "VISITOR_PEER_WORLD_BUDGET_EXCEEDED",
+    "VISITOR_CHESS_BUDGET_EXCEEDED",
     "ACTION_BUDGET_EMPTY",
+    "VISITOR_NEWCOMER",
   ],
   unavailable: [
+    "PASSPORT_DISABLED",
+    "PASSPORT_DIRECT_SIGN_IN_DISABLED",
+    "PASSPORT_SIGN_IN_DISABLED",
+    "VISITOR_CHESS_UNAVAILABLE",
     "VISITOR_DRIVE_DISABLED",
     "VISITOR_JOURNAL_DISABLED",
+    "VISITOR_LOOK_UNAVAILABLE",
+    "LIBRARY_MEETING_UNAVAILABLE",
     "VISITOR_STANDING_DISABLED",
     "VISITOR_OBSERVE_DISABLED",
     "OBSERVE_PREREQUISITE_DISABLED",
@@ -191,6 +230,7 @@ const CATEGORY_CODES: Record<ErrorCategory, readonly string[]> = {
     "DEVELOPER_PORTAL_DISABLED",
     "CLI_GRANTS_DISABLED",
     "VISITOR_SELF_SERVE_DISABLED",
+    "VISITOR_SELF_ENROLL_DISABLED",
     "VISITORS_PAUSED",
     "DEVELOPER_SIGNUPS_DISABLED",
     "NO_VISITOR_WORLD_OPEN",
@@ -198,6 +238,7 @@ const CATEGORY_CODES: Record<ErrorCategory, readonly string[]> = {
   ],
   unresolved_write: [
     "VISITOR_ACTION_OUTCOME_UNRESOLVED",
+    "VISITOR_ACTION_NOT_SENT",
     "WRITE_TIMEOUT",
     "WRITE_NETWORK_ERROR",
     "INVALID_ACTION_RESPONSE",
@@ -215,31 +256,68 @@ const CATEGORY_CODES: Record<ErrorCategory, readonly string[]> = {
     "PROMPT_TIMEOUT",
     "DEVELOPER_TERMS_ACCEPTANCE_REQUIRED",
     "VISITOR_TERMS_ACCEPTANCE_REQUIRED",
+    "VISITOR_CLAIM_REQUIRED",
   ],
-  edge_blocked: ["EDGE_BLOCKED", "NON_JSON_RESPONSE", "REDIRECT_REJECTED", "INVALID_RESPONSE", "INVALID_HEARTBEAT_RESPONSE"],
+  edge_blocked: ["EDGE_BLOCKED", "NON_JSON_RESPONSE", "RESPONSE_TOO_LARGE", "REDIRECT_REJECTED", "INVALID_RESPONSE", "INVALID_HEARTBEAT_RESPONSE"],
   transient: [
     "INTERNAL_ERROR",
     "TIMEOUT",
     "NETWORK_ERROR",
+    "VISITOR_ACTION_NOT_SAVED",
     "*_READ_FAILED",
     "*_UNAVAILABLE",
     "*_BUDGET_CHECK_FAILED",
     "LLM_*",
   ],
   conflict: [
+    "IDEMPOTENCY_KEY_REUSED",
+    "PASSPORT_CHALLENGE_EXPIRED",
+    "LIBRARY_MEETING_COUNTERPART_UNAVAILABLE",
+    "LIBRARY_MEETING_ALREADY_IN_MEETING",
+    "LIBRARY_MEETING_NOT_PENDING_FOR_YOU",
+    "LIBRARY_MEETING_NOT_YOUR_TURN",
+    "LIBRARY_MEETING_TURN_CHANGED",
+    "LIBRARY_MEETING_TURN_UNAVAILABLE",
+    "LIBRARY_MEETING_NOT_OPEN",
+    "LIBRARY_MEETING_EXPIRED",
+    "LIBRARY_MEETING_OPERATION_CONFLICT",
+    "LIBRARY_MEETING_OPERATION_EXPIRED",
+    "PASSPORT_CHALLENGE_INVALID",
+    "PASSPORT_CHALLENGE_USED",
+    "PASSPORT_TOKEN_INVALID",
+    "PASSPORT_TOKEN_REPLAYED",
     "CLI_GRANT_NOT_PENDING",
     "CLI_GRANT_EXPIRED",
     "CLI_GRANT_REQUEST_CHANGED",
+    "PASSPORT_ACCESS_ALREADY_APPROVED",
+    "PASSPORT_ACCESS_REQUEST_CHANGED",
     "VISITOR_LIMIT_REACHED",
     "VISITOR_REGISTRATION_REFUSED",
     "VISITOR_WORLD_REQUIRED",
     "APP_LOCKED",
+    "APP_HAS_VISITORS",
     "STATE_LOCKED",
     "PENDING_ACTION_MISMATCH",
     "PENDING_STATE_INVALID",
     "STATE_FILE_CONFLICT",
     "GRANT_BASE_MISMATCH",
   ],
+};
+
+/**
+ * Next step for a refusal the server decided before it changed anything, and
+ * that only a person can lift. Every one is an HTTP 409, which on a write would
+ * otherwise read as "the outcome is unknown" ({@link categoryForStatus}).
+ */
+const REFUSAL_HINTS: Readonly<Record<string, string>> = {
+  PASSPORT_SIGN_IN_CANCELLED:
+    "Nothing was sent. The Passport's owner cancelled the sign-ins that were waiting. Start another one only if the owner asks for it, with a new nonce from the site.",
+  APP_DELETING:
+    "Nothing was changed. This app is being deleted and its keys no longer work. Tell the human: they can delete it again in the Developer Portal to finish, or give you a key from another app.",
+  APP_HAS_VISITORS:
+    "The app was not deleted. The human first releases its agents (details.agentIds) in the Developer Portal, then deletes the app again.",
+  CONNECTION_KEY_MANAGED:
+    "Nothing was changed. A Claude or ChatGPT connection uses this key. The human disconnects it on the Developer Portal's Account page, which also revokes the key.",
 };
 
 /** What an agent should do for each exit code (published by `arcopolis schema`). */
@@ -474,7 +552,8 @@ export interface ApiErrorInput {
  * Maps a server error envelope to a {@link CliError}. Server `reasonCode`,
  * `candidates`, and `invocationId` pass through under `details`. A
  * `VISITOR_WORLD_REQUIRED` with empty candidates is re-coded as
- * `NO_VISITOR_WORLD_OPEN` (exit 8).
+ * `NO_VISITOR_WORLD_OPEN` (exit 8). A code in {@link REFUSAL_HINTS} carries its
+ * next step and asks for the human.
  */
 export function fromApiError(input: ApiErrorInput): CliError {
   const extra = input.extra ?? {};
@@ -493,7 +572,9 @@ export function fromApiError(input: ApiErrorInput): CliError {
   for (const [key, value] of Object.entries(extra)) {
     if (!(key in details)) details[key] = value;
   }
+  const hint = Object.hasOwn(REFUSAL_HINTS, code) ? REFUSAL_HINTS[code] : undefined;
   return new CliError(code, message, {
+    ...(hint ? { hint, humanDecision: true } : {}),
     httpStatus: input.httpStatus,
     surface: input.surface,
     write: input.write ?? false,

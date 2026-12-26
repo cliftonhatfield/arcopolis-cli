@@ -27,6 +27,9 @@ export const DEFAULT_TIMEOUTS_MS: Readonly<Record<RequestPurpose, number>> = {
 /** Maximum characters of a non-JSON body echoed (redacted) in error details. */
 export const NON_JSON_EXCERPT_CHARS = 200;
 
+/** Largest response body read into memory; a bigger one is refused as RESPONSE_TOO_LARGE. */
+export const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
+
 /** Where a key came from. Only `store` keys are origin-bound. */
 export type KeySource = "env" | "legacy_env" | "store" | "demo";
 
@@ -52,6 +55,8 @@ export interface TransportOptions {
   /** Called once per request to a custom host; the CLI prints the host on stderr. */
   onCustomHost?: (host: string) => void;
   now?: () => Date;
+  /** Overrides {@link MAX_RESPONSE_BYTES} (tests). */
+  maxResponseBytes?: number;
 }
 
 export type QueryValue = string | number | boolean | null | undefined;
@@ -240,10 +245,20 @@ export class HttpClient {
       );
     }
 
+    const maxBytes = this.options.maxResponseBytes ?? MAX_RESPONSE_BYTES;
     let text: string;
     try {
-      text = await response.text();
+      text = await readCappedText(response, maxBytes);
     } catch (error) {
+      if (error instanceof ResponseTooLarge) {
+        trace(`← ${response.status} RESPONSE_TOO_LARGE ${elapsed}ms`);
+        throw new CliError("RESPONSE_TOO_LARGE", `The API response was larger than ${maxBytes} bytes and was not read (HTTP ${response.status}).`, {
+          httpStatus: response.status,
+          surface: "edge",
+          humanDecision: false,
+          details: { status: response.status, contentType, maxBytes },
+        });
+      }
       throw this.transportFailure(error, signal, write, surface, now);
     }
 
@@ -347,4 +362,34 @@ export class HttpClient {
       { surface, humanDecision: false, now: now() },
     );
   }
+}
+
+class ResponseTooLarge extends Error {}
+
+/**
+ * Reads a response body as UTF-8, stopping (and cancelling the stream) once it
+ * passes `maxBytes`, so a runaway body cannot exhaust memory or flood a tool result.
+ */
+async function readCappedText(response: Response, maxBytes: number): Promise<string> {
+  const declared = Number(response.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new ResponseTooLarge();
+  }
+  if (!response.body) return response.text();
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let total = 0;
+  let text = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => undefined);
+      throw new ResponseTooLarge();
+    }
+    text += decoder.decode(value, { stream: true });
+  }
+  return text + decoder.decode();
 }

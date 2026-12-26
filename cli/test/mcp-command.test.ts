@@ -14,7 +14,7 @@ import type { FetchLike } from "../src/core/http.js";
 import { READ_TOOL_NAMES, SETUP_TOOL_NAMES, WRITE_TOOL_NAMES } from "../src/mcp/tools.js";
 
 /** Default registration: the read tools with the setup tools after `arcopolis_read` (plan §6 order). */
-const DEFAULT_TOOLS = [...READ_TOOL_NAMES.slice(0, 4), ...SETUP_TOOL_NAMES, ...READ_TOOL_NAMES.slice(4)];
+const DEFAULT_TOOLS = [...READ_TOOL_NAMES.slice(0, 5), ...SETUP_TOOL_NAMES, ...READ_TOOL_NAMES.slice(5)];
 import { Capture, fakeFetch, fakeKey, json, run, tempDir } from "./helpers.js";
 
 type Json = Record<string, unknown>;

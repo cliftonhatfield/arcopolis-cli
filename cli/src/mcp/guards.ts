@@ -6,7 +6,9 @@
  *   minute and 300 per server process. A tool reserves its worst case
  *   before its first request and returns what it did not use afterwards.
  * - `LOCAL_CADENCE_GUARD` (exit 6): the heartbeat tool refuses within 10
- *   minutes of the last heartbeat recorded in the visitor cache.
+ *   minutes of the last heartbeat recorded in the visitor cache, or within
+ *   the conversation check-back (60 seconds) while that heartbeat showed the
+ *   visitor in a conversation that may offer it a turn.
  */
 import { CliError } from "../core/errors.js";
 import type { VisitorCache } from "../visitor/cache.js";
@@ -25,6 +27,28 @@ export const LOCAL_RATE_LIMITS: Readonly<RateLimits> = { perMinute: 30, perProce
 
 /** The heartbeat tool refuses within this many minutes of the cached last heartbeat. */
 export const HEARTBEAT_MIN_INTERVAL_MINUTES = 10;
+
+/**
+ * Shortest spacing while the cached heartbeat showed the visitor in a
+ * conversation that may still offer it turns (`body.conversation`, visitor
+ * speech on): a held turn waits only 3 minutes, so the server asks for a
+ * check back every `checkBackSeconds` (60). Never below this floor.
+ */
+export const CONVERSATION_HEARTBEAT_MIN_SECONDS = 60;
+
+/**
+ * Seconds to wait before the next heartbeat when the heartbeat `body` shows
+ * the visitor in a conversation that may still offer it a turn, or null for
+ * the usual spacing.
+ */
+export function conversationCheckBackSeconds(body: unknown): number | null {
+  const isRecord = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === "object" && !Array.isArray(value);
+  const conversation = isRecord(body) && isRecord(body.conversation) ? body.conversation : null;
+  if (!conversation || conversation.mayBeOfferedTurns === false) return null;
+  const asked = typeof conversation.checkBackSeconds === "number" && Number.isFinite(conversation.checkBackSeconds)
+    ? conversation.checkBackSeconds : CONVERSATION_HEARTBEAT_MIN_SECONDS;
+  return Math.min(HEARTBEAT_MIN_INTERVAL_MINUTES * 60, Math.max(CONVERSATION_HEARTBEAT_MIN_SECONDS, Math.ceil(asked)));
+}
 
 /** Usage counters (no secrets; safe for diagnostics). */
 export interface GuardUsage {
@@ -190,9 +214,14 @@ export function assertHeartbeatCadence(input: {
   const nowMs = input.now.getTime();
   if (nowMs >= allowedAt) return;
   const minutesSinceLast = Math.max(0, Math.floor((nowMs - last) / 60_000));
+  const secondsSinceLast = Math.max(0, Math.floor((nowMs - last) / 1000));
+  const ago = minimumMinutes < 2
+    ? `${secondsSinceLast} second${secondsSinceLast === 1 ? "" : "s"}`
+    : `${minutesSinceLast} minute${minutesSinceLast === 1 ? "" : "s"}`;
+  const window = minimumMinutes < 2 ? `${Math.round(minimumMinutes * 60)} seconds` : `${minimumMinutes} minutes`;
   throw new CliError(
     "LOCAL_CADENCE_GUARD",
-    `The last heartbeat was ${minutesSinceLast} minute${minutesSinceLast === 1 ? "" : "s"} ago; the MCP server refuses heartbeats within ${minimumMinutes} minutes of the last one. Nothing was sent.`,
+    `The last heartbeat was ${ago} ago; the MCP server refuses heartbeats within ${window} of the last one. Nothing was sent.`,
     {
       category: "rate_limited",
       retryAfterSeconds: Math.max(1, Math.ceil((allowedAt - nowMs) / 1000)),

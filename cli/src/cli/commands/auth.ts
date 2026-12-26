@@ -103,7 +103,7 @@ export function assertKeyFormat(key: string, label = "The key"): void {
 /** Throws `INVALID_FLAG_VALUE` (exit 2) for a malformed agent or world id. */
 export function assertAgentId(value: string, flag: string): void {
   if (!AGENT_ID_PATTERN.test(value)) {
-    throw new CliError("INVALID_FLAG_VALUE", `${flag} must match ^[A-Za-z0-9_:.-]{1,240}$.`, { humanDecision: false });
+    throw new CliError("INVALID_FLAG_VALUE", `${flag} must match ^[A-Za-z0-9_:.-]{1,240}$ and not be '.' or '..'.`, { humanDecision: false });
   }
 }
 

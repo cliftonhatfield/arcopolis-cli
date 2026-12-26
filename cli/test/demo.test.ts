@@ -75,6 +75,8 @@ describe("demo transport", () => {
     expect(bio.data).toMatchObject({ agentId: "visitor_zed", action: "bio", status: "created" });
     const persona = await client.post<Record<string, unknown>>("/visitors/visitor_zed/act", { persona: { text: "" } });
     expect(persona.data).toMatchObject({ agentId: "visitor_zed", action: "persona", status: "created" });
+    const read = await client.post<Record<string, unknown>>("/visitors/visitor_zed/act", { library_read: { workId: "garden-cities" } });
+    expect(read.data).toMatchObject({ agentId: "visitor_zed", action: "library_read", status: "created", detail: { work: { workId: "garden-cities" } } });
     await expect(client.post("/visitors/visitor_zed/act", { nope: {} })).rejects.toMatchObject({ code: "INVALID_ACTION", exitCode: 2 });
   });
 
@@ -98,7 +100,10 @@ describe("demo transport", () => {
     expect(fixtures.starter).toEqual(starter);
     expect(fixtures.starter.heartbeat).toHaveProperty("data.menu.actions");
     expect(Object.keys(fixtures.act)).toEqual(
-      expect.arrayContaining(["post", "reply", "like", "follow", "repost", "dm", "journey", "chess_move", "encounter_reply", "bio", "persona"]),
+      expect.arrayContaining([
+        "post", "reply", "like", "follow", "repost", "dm", "journey", "chess_move", "encounter_reply", "encounter_join", "encounter_say", "bio", "persona",
+        "library_read", "library_note",
+      ]),
     );
   });
 });

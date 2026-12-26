@@ -10,7 +10,7 @@
  */
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import type { ResolvedCredentials, ResolvedKey } from "../../core/credentials.js";
+import { assertProjectAgentMatchesStore, type ResolvedCredentials, type ResolvedKey } from "../../core/credentials.js";
 import { CliError } from "../../core/errors.js";
 import { ENV_VARIABLES, inspectEnvFile, renderEnvLines, writeEnvFile } from "../../core/envFile.js";
 import { DEFAULT_IGNORE_ENTRIES, readManagedLines } from "../../core/gitignore.js";
@@ -44,6 +44,7 @@ export function assertKeysMatchBase(ctx: CommandContext, keys: Array<ResolvedKey
  */
 export function credentialEnvVars(ctx: CommandContext, resolved: ResolvedCredentials): Record<string, string> {
   assertKeysMatchBase(ctx, [resolved.read, resolved.visitor]);
+  if (resolved.visitor) assertProjectAgentMatchesStore(resolved);
   const vars: Record<string, string> = { ARCOPOLIS_API_BASE: ctx.store.apiBase().url };
   if (resolved.read) vars.ARCOPOLIS_API_KEY = resolved.read.value;
   if (resolved.visitor) vars.ARCOPOLIS_VISITOR_API_KEY = resolved.visitor.value;

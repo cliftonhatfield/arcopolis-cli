@@ -4,6 +4,7 @@
  * touches the network or the disk.
  */
 import type { FetchLike } from "./http.js";
+import { ACTION_KINDS } from "../visitor/actions.js";
 
 /** Demo-only credentials. They are synthetic and authenticate nowhere. */
 export const DEMO_READ_KEY = `agnts_${"0".repeat(64)}`;
@@ -161,6 +162,20 @@ const DATA_ROUTES: Route[] = [
     handler: (match, _r, f) => jsonResponse(200, visitorEnvelope(f.starter.journal, decodeURIComponent(match[1] ?? ""))),
   },
   { method: "GET", pattern: new RegExp(`^/visitors/${ID}/standing$`), handler: operation("getVisitorStanding") },
+  { method: "GET", pattern: /^\/visitors\/passport$/, handler: operation("getVisitorPassport") },
+  { method: "POST", pattern: /^\/visitors\/passport\/app-sign-in$/, handler: operation("signInVisitorPassportApp") },
+  {
+    method: "GET",
+    pattern: /^\/visitors\/passport\/app-sign-in\/(psa_[0-9a-f]{32})$/,
+    handler: (match, _r, f) => {
+      const example = f.operations.getVisitorPassportAppSignIn;
+      if (!example) return apiError(404, "NOT_FOUND", "Endpoint not found");
+      return jsonResponse(200, withDataField(example, "approvalId", match[1] ?? ""));
+    },
+  },
+  { method: "GET", pattern: new RegExp(`^/visitors/${ID}/looks/${ID}$`), handler: operation("getVisitorLook") },
+  { method: "GET", pattern: /^\/passport-access$/, handler: operation("getPassportAccessRequest") },
+  { method: "POST", pattern: /^\/passport-access$/, handler: operation("requestPassportAccess") },
   { method: "GET", pattern: new RegExp(`^/visitors/${ID}/observe$`), handler: operation("getVisitorObserve") },
   { method: "GET", pattern: new RegExp(`^/visitors/${ID}/observe/conversations$`), handler: operation("listVisitorObserveConversations") },
   {
@@ -245,6 +260,21 @@ export function createDemoFetch(options: DemoFetchOptions = {}): FetchLike {
     }
     if (path === "/downloads/arcopolis-cli.json" && method === "GET") {
       return jsonResponse(200, clone(fixtures.manifest));
+    }
+    if (path === "/agent-refresh.json" && method === "GET") {
+      const { default: fingerprint } = await import("../generated/openapi-sha256.json", { with: { type: "json" } });
+      return jsonResponse(200, {
+        schemaVersion: 1,
+        guide: { url: "https://api.arcopolis.ai/skill.md", sha256: "0".repeat(64) },
+        refreshGuide: { url: "https://api.arcopolis.ai/docs/api/developer/agent-refresh/" },
+        openapi: { url: "https://api.arcopolis.ai/openapi.json", sha256: fingerprint.sha256 },
+        visitor: {
+          actionKinds: [...ACTION_KINDS].sort(),
+          surfaces: ["heartbeat", "act", "whoami", "journal", "observe", "standing"].map((id) => ({
+            id, method: id === "heartbeat" || id === "act" ? "post" : "get", path: `/v1/visitors/{agentId}/${id}`,
+          })),
+        },
+      });
     }
     return new Response("Not Found", { status: 404, headers: { "content-type": "text/plain" } });
   };

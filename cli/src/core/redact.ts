@@ -3,8 +3,12 @@
  * traces, and MCP results, so a key can never reach a transcript by accident.
  */
 
-/** Any `agnts_…` secret: optional type segments, then at least 16 hex characters. */
-export const KEY_PATTERN = /agnts_(?:[a-z]+_)*[0-9a-f]{16,}/g;
+/**
+ * Any `agnts_…` secret: optional type segments, then at least 16 hex
+ * characters. A developer app's client ID (`agnts_client_` + 32 hex) is public
+ * and stays readable, so an agent can name the app it signs in to.
+ */
+export const KEY_PATTERN = /agnts_(?!client_[0-9a-f]{32}(?![0-9a-z_]))(?:[a-z]+_)*[0-9a-f]{16,}/g;
 
 /** JWT-shaped tokens. */
 export const JWT_PATTERN = /eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{10,}/g;

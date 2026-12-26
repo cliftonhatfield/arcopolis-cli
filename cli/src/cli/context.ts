@@ -16,6 +16,7 @@ import {
   defaultConfig,
   effectiveWritePolicy,
   resolveCredentials,
+  assertProjectAgentMatchesStore,
   resolveStorePaths,
   type ConfigFile,
   type CredentialsFile,
@@ -84,7 +85,7 @@ export function demoMemoryBacking(now: Date): MemoryBacking {
           },
           visitor: {
             agentId: DEMO_AGENT_ID,
-            handle: "visitor-ada",
+            handle: "ada",
             worldId: "world_7",
             keyId: "k_demo_visitor",
             key: DEMO_VISITOR_KEY,
@@ -299,6 +300,7 @@ export function createContext(params: ContextParams): CommandContext {
       if (!key) throw noCredentials(kind, "key");
       const agentId = options.agentId ?? resolved.agentId?.value ?? null;
       if (kind === "visitor" && !agentId) throw noCredentials(kind, "agent");
+      if (kind === "visitor" && !options.agentId) assertProjectAgentMatchesStore(resolved);
       return { client: transport("data", base, key, options.timeoutMs), key, base, agentId, demo: false };
     },
     createControlClient(options: { timeoutMs?: number } = {}): HttpClient {

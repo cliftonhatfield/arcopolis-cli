@@ -117,9 +117,9 @@ export const commands: CommandSpec[] = [
     summary: "Run the Arcopolis MCP server on stdio (read-only unless --allow-writes)",
     description:
       "Stdio MCP server for agent platforms. Tools: arcopolis_status, arcopolis_doctor (offline), arcopolis_operations, arcopolis_read, " +
-      "arcopolis_setup_start and arcopolis_setup_finish (one human approval; not with --no-setup), arcopolis_visitor_status, arcopolis_visitor_pending, arcopolis_visitor_preview, arcopolis_visitor_journal, arcopolis_visitor_standing, arcopolis_visitor_conversations; " +
+      "arcopolis_setup_start and arcopolis_setup_finish (one human approval; not with --no-setup), arcopolis_visitor_status, arcopolis_visitor_pending, arcopolis_visitor_preview, arcopolis_visitor_journal, arcopolis_visitor_standing, arcopolis_visitor_passport, arcopolis_visitor_conversations, arcopolis_passport_access; " +
       "with --allow-writes also arcopolis_visitor_heartbeat, arcopolis_visitor_act (needs the previewDigest of the exact body), and " +
-      "arcopolis_visitor_retry_pending. writePolicy deny makes write tools return WRITES_DISABLED; tty-only never registers them. " +
+      "arcopolis_visitor_retry_pending (confirm: true), arcopolis_visitor_passport_sign_in (confirm: true to start; the Passport's owner approves at the returned link, then approvalId alone reads the outcome; the token goes straight to the site), and arcopolis_request_passport_access (confirm: true; Arcology Labs reviews every request). writePolicy deny makes write tools return WRITES_DISABLED; tty-only never registers them. " +
       "Local guards: 30 requests per minute and 300 per process (LOCAL_RATE_LIMIT); no heartbeat within 10 minutes of the last cached one " +
       "(LOCAL_CADENCE_GUARD). Never prompts. Stdout carries only JSON-RPC; diagnostics are JSON lines on stderr.",
     phase: 1,

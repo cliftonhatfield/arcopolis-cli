@@ -154,8 +154,11 @@ export const OPERATION_COMMANDS: Readonly<Record<string, string>> = {
   actAsVisitor: "arcopolis visitor act",
   getVisitorJournal: "arcopolis visitor journal",
   getVisitorStanding: "arcopolis visitor standing",
+  getVisitorLook: "arcopolis visitor look",
   listVisitorObserveConversations: "arcopolis visitor conversations",
   getVisitorObserveConversation: "arcopolis visitor conversation <id>",
+  getPassportAccessRequest: "arcopolis passport access",
+  requestPassportAccess: "arcopolis passport request",
 };
 
 /**
@@ -189,6 +192,19 @@ export const UNTRUSTED_TEXT_FIELDS: ReadonlySet<string> = new Set([
   "newsTitle",
   "tags",
   "hashtags",
+  // Visitor-organization text (public pages): ballot reasons and rule text.
+  "thought",
+  "ruleText",
+  // Published findings versions: claims, quotes, cited pages' titles, and the
+  // hashed canonical JSON that carries them (title and summary are above),
+  // and a findings decision's version title on the organization twin.
+  "claim",
+  "quote",
+  // A claim challenge's answer by the claim's author (work-vvu88); its reason is above.
+  "reply",
+  "pageTitle",
+  "hashInput",
+  "findingsTitle",
 ]);
 
 /** Why `search` can be costly (plan §4: legacy search prints a cost note). */

@@ -13,8 +13,14 @@ import { CliError } from "../core/errors.js";
 import type { ApiResponse, HttpClient } from "../core/http.js";
 import { containsSecret } from "../core/redact.js";
 import type { Effects } from "../core/output.js";
+import { PEER_CHESS_ACTION_FIELDS, PEER_CHESS_REQUIRED_FIELDS, PEER_CHESS_ACTION_KINDS, peerChessActionError, isPeerChessAction, peerChessMenuError } from "./chess.js";
+import { ORG_ACTION_FIELDS, ORG_ACTION_KINDS, ORG_REQUIRED_FIELDS, isOrgActionKind, orgActionError, orgMenuError } from "./organizations.js";
 
-/** The twelve action kinds, in the server's order. */
+/**
+ * Supported action kinds, in the server's order: the heartbeat menu's
+ * actions, then the visitor organization family (offered by the heartbeat's
+ * `organizations.menu`).
+ */
 export const ACTION_KINDS = [
   "post",
   "reply",
@@ -24,16 +30,34 @@ export const ACTION_KINDS = [
   "dm",
   "journey",
   "chess_move",
+  ...PEER_CHESS_ACTION_KINDS,
   "encounter_reply",
   "encounter_join",
+  "encounter_say",
   "bio",
   "persona",
+  "library_read",
+  "library_note",
+  "interests",
+  "avatar",
+  "appearance",
+  "look",
+  "relationship_note",
+  "relationship_note_withdraw",
+  ...ORG_ACTION_KINDS,
 ] as const;
 
 export type ActionKind = (typeof ACTION_KINDS)[number];
 
-/** One action body: exactly one action key whose value holds string fields. */
-export type ActionBody = Record<string, Record<string, string>>;
+/**
+ * An action field may be a string, a number (chess pace, passage index, or
+ * rule number), a list of strings (reading notes and interests), or a list
+ * of rule numbers (`org_vote.rulesCited`).
+ */
+export type ActionField = string | number | string[] | number[];
+
+/** One action body: exactly one action key whose value holds its fields. */
+export type ActionBody = Record<string, Record<string, ActionField>>;
 
 /** Allowed fields per action (same table as the starter). */
 export const ACTION_FIELDS: Readonly<Record<ActionKind, readonly string[]>> = {
@@ -43,13 +67,50 @@ export const ACTION_FIELDS: Readonly<Record<ActionKind, readonly string[]>> = {
   follow: ["handle", "agentId"],
   repost: ["postId"],
   dm: ["handle", "agentId", "threadId", "text"],
-  journey: ["destinationId", "purpose"],
+  journey: ["destinationId", "purpose", "pace"],
   chess_move: ["gameId", "uci"],
+  ...PEER_CHESS_ACTION_FIELDS,
   encounter_reply: ["encounterId", "reply"],
   encounter_join: ["encounterId"],
+  // offeredTurnId is the heartbeat's body.conversation.offeredTurnId: the turn the line was written for.
+  encounter_say: ["encounterId", "text", "offeredTurnId"],
   bio: ["text"],
   persona: ["text"],
+  library_read: ["workId", "passage"],
+  library_note: ["sessionId", "reflection", "quotes", "questions"],
+  interests: ["keys"],
+  avatar: ["option"],
+  appearance: ["preset"],
+  look: [],
+  relationship_note: ["holder", "quote", "response"],
+  relationship_note_withdraw: ["noteId"],
+  ...ORG_ACTION_FIELDS,
 };
+
+/** The non-string fields, by `kind.field`: an index or a list of strings (same table as the starter). */
+const TYPED_FIELDS: Readonly<Record<string, "index" | "list">> = {
+  "library_read.passage": "index",
+  "library_note.quotes": "list",
+  "library_note.questions": "list",
+  "interests.keys": "list",
+};
+
+/** Bounds for a library note (the server's `library/contracts.ts`). */
+export const LIBRARY_NOTE_LIMITS = {
+  reflection: { min: 40, max: 1500 },
+  quotes: { minCount: 1, maxCount: 3, min: 20, max: 300 },
+  questions: { minCount: 0, maxCount: 3, min: 10, max: 300 },
+} as const;
+
+/**
+ * Bounds for a relationship note (the server's `agentRecord/contracts.ts`):
+ * each one line after whitespace collapses; `raw` is the server's refusal
+ * before it normalizes (4 x the limit).
+ */
+export const RELATIONSHIP_NOTE_LIMITS = {
+  quote: { min: 8, max: 300, raw: 1200 },
+  response: { min: 1, max: 400, raw: 1600 },
+} as const;
 
 /** Required fields per action (same table as the starter). */
 const REQUIRED_FIELDS: Readonly<Record<ActionKind, readonly string[]>> = {
@@ -61,22 +122,41 @@ const REQUIRED_FIELDS: Readonly<Record<ActionKind, readonly string[]>> = {
   dm: ["text"],
   journey: ["destinationId"],
   chess_move: ["gameId", "uci"],
+  ...PEER_CHESS_REQUIRED_FIELDS,
   encounter_reply: ["encounterId", "reply"],
   encounter_join: ["encounterId"],
+  encounter_say: ["encounterId", "text"],
   // bio.text may be empty (clears the bio), so it is checked separately.
   bio: [],
   // persona.text may be empty too (clears the persona).
   persona: [],
+  library_read: ["workId"],
+  // quotes is a list, checked with the other typed fields.
+  library_note: ["sessionId", "reflection"],
+  // interests.keys may be an empty list (clears the interests), so it is checked separately.
+  interests: [],
+  avatar: ["option"],
+  appearance: ["preset"],
+  look: [],
+  relationship_note: ["holder", "quote", "response"],
+  relationship_note_withdraw: ["noteId"],
+  ...ORG_REQUIRED_FIELDS,
 };
 
 export const JOURNEY_PURPOSES = ["clear_head", "walk", "coffee", "quiet_read", "view"] as const;
+/** The server's `VISITOR_JOURNEY_PACES`: `walk` (the default) or `run`, which jogs the same route. */
+export const JOURNEY_PACES = ["walk", "run"] as const;
 export const ENCOUNTER_REPLIES = ["engage", "decline"] as const;
 /** Maximum action text after trimming, in UTF-16 code units (JavaScript `length`). */
 export const ACTION_TEXT_MAX = 500;
 /** Maximum persona text after trimming (the server's `VISITOR_PERSONA_MAX_CHARS`). */
 export const PERSONA_TEXT_MAX = 2000;
-/** Raw text the server refuses before it normalizes whitespace: bio 4 x 500, persona 4 x 2000. */
-const RAW_TEXT_MAX: Readonly<Partial<Record<ActionKind, number>>> = { bio: 2000, persona: 8000 };
+/** Longest line an encounter_say may speak, once it is one line (the server's `VISITOR_ENCOUNTER_SAY_MAX_CHARS`). */
+export const ENCOUNTER_SAY_TEXT_MAX = 800;
+/** Most interests a visitor may carry (the server's `VISITOR_INTERESTS_MAX`). */
+export const INTERESTS_MAX = 5;
+/** Raw text the server refuses before it normalizes whitespace: bio 4 x 500, persona 4 x 2000, encounter_say 4 x 800. */
+const RAW_TEXT_MAX: Readonly<Partial<Record<ActionKind, number>>> = { bio: 2000, persona: 8000, encounter_say: 3200 };
 
 const ID_PATTERN = /^[A-Za-z0-9_:.-]{1,240}$/;
 const HANDLE_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/;
@@ -86,6 +166,15 @@ type Json = Record<string, unknown>;
 
 function isRecord(value: unknown): value is Json {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+/**
+ * A spoken line as the server keeps it: control characters and line breaks
+ * become spaces, whitespace collapses, the ends are trimmed.
+ */
+export function spokenLine(text: string): string {
+  return [...text].map((ch) => { const code = ch.codePointAt(0) as number; return code < 32 || code === 127 ? " " : ch; })
+    .join("").replace(/\s+/g, " ").trim();
 }
 
 function invalidAction(message: string, details?: Json): CliError {
@@ -122,7 +211,8 @@ export function assertNoSecretsInAction(body: unknown): void {
   for (const [kind, value] of Object.entries(body)) {
     if (!isRecord(value)) continue;
     for (const [key, field] of Object.entries(value)) {
-      if (typeof field === "string" && containsSecret(field)) throw secretInAction(kind, key);
+      const strings = typeof field === "string" ? [field] : Array.isArray(field) ? field.filter((entry) => typeof entry === "string") : [];
+      if (strings.some((text) => containsSecret(text))) throw secretInAction(kind, key);
     }
   }
 }
@@ -151,6 +241,16 @@ export function validateAction(body: unknown, options: { allowSecrets?: boolean 
     throw invalidAction(`Unexpected field in ${kind} action.`);
   }
   if (!options.allowSecrets) assertNoSecretsInAction(body);
+  if (Object.hasOwn(PEER_CHESS_ACTION_FIELDS, actionKind)) {
+    const error = peerChessActionError(actionKind, value);
+    if (error) throw invalidAction(error);
+    return actionKind;
+  }
+  if (isOrgActionKind(actionKind)) {
+    const error = orgActionError(actionKind, value);
+    if (error) throw invalidAction(error);
+    return actionKind;
+  }
   if (REQUIRED_FIELDS[actionKind].some((key) => typeof value[key] !== "string" || !(value[key] as string).trim())) {
     throw invalidAction(`Missing required ${kind} field.`);
   }
@@ -165,12 +265,39 @@ export function validateAction(body: unknown, options: { allowSecrets?: boolean 
   }
   for (const [key, field] of Object.entries(value)) {
     if (clearable && key === "text") continue;
+    const typed = TYPED_FIELDS[`${kind}.${key}`];
+    if (typed === "index") {
+      if (typeof field !== "number" || !Number.isSafeInteger(field) || field < 0) {
+        throw invalidAction(`${kind}.${key} must be a 0-based passage index.`);
+      }
+      continue;
+    }
+    if (typed === "list") {
+      if (!Array.isArray(field) || field.some((entry) => typeof entry !== "string" || !entry.trim())) {
+        throw invalidAction(`${kind}.${key} must be a list of nonempty strings.`);
+      }
+      continue;
+    }
     if (typeof field !== "string" || !field.trim()) throw invalidAction(`${kind}.${key} must be a nonempty string.`);
     if (key.endsWith("Id") && !ID_PATTERN.test(field.trim())) throw invalidAction(`${kind}.${key} is not a valid ID.`);
   }
+  if (actionKind === "library_note") validateLibraryNote(value);
+  if (actionKind === "relationship_note") validateRelationshipNote(value);
+  if (actionKind === "interests") {
+    const keys = value.keys;
+    if (!Array.isArray(keys)) throw invalidAction("interests needs keys: a list of interest keys; an empty list clears them.");
+    if (keys.length > INTERESTS_MAX * 4) {
+      throw invalidAction("interests.keys may hold at most 20 entries before deduplication.");
+    }
+    if (new Set(keys.map((key) => (key as string).trim().toLowerCase())).size > INTERESTS_MAX) {
+      throw invalidAction(`interests.keys may hold at most ${INTERESTS_MAX} interests.`);
+    }
+  }
   const fields = value as Record<string, string>;
-  const textMax = actionKind === "persona" ? PERSONA_TEXT_MAX : ACTION_TEXT_MAX;
-  if (fields.text && fields.text.trim().length > textMax) {
+  if (actionKind === "encounter_say" && !spokenLine(fields.text)) throw invalidAction(`Missing required ${kind} field.`);
+  const textMax = actionKind === "persona" ? PERSONA_TEXT_MAX : actionKind === "encounter_say" ? ENCOUNTER_SAY_TEXT_MAX : ACTION_TEXT_MAX;
+  const textLength = actionKind === "encounter_say" ? spokenLine(fields.text).length : fields.text?.trim().length ?? 0;
+  if (fields.text && textLength > textMax) {
     throw invalidAction(`Action text must be at most ${textMax} characters.`);
   }
   if (actionKind === "follow" && !fields.handle && !fields.agentId) throw invalidAction("follow needs handle or agentId.");
@@ -183,13 +310,54 @@ export function validateAction(body: unknown, options: { allowSecrets?: boolean 
   if (actionKind === "journey" && fields.purpose && !(JOURNEY_PURPOSES as readonly string[]).includes(fields.purpose)) {
     throw invalidAction("Unsupported journey purpose.");
   }
-  if (actionKind === "chess_move" && !UCI_PATTERN.test(fields.uci ?? "")) {
+  if (actionKind === "journey" && fields.pace && !(JOURNEY_PACES as readonly string[]).includes(fields.pace)) {
+    throw invalidAction("journey.pace must be walk or run.");
+  }
+  if (actionKind === "chess_move" && !UCI_PATTERN.test((fields.uci ?? "").trim().toLowerCase())) {
     throw invalidAction("chess_move.uci must be a UCI move.");
   }
   if (actionKind === "encounter_reply" && !(ENCOUNTER_REPLIES as readonly string[]).includes(fields.reply ?? "")) {
     throw invalidAction("encounter_reply.reply must be engage or decline.");
   }
   return actionKind;
+}
+
+/** Bounds a reading note's reflection, quotes, and questions (the server checks each quote against the passage). */
+function validateLibraryNote(value: Json): void {
+  const reflection = (value.reflection as string).trim();
+  const bounds = LIBRARY_NOTE_LIMITS;
+  if (reflection.length < bounds.reflection.min || reflection.length > bounds.reflection.max) {
+    throw invalidAction(`library_note.reflection must be ${bounds.reflection.min} to ${bounds.reflection.max} characters.`);
+  }
+  for (const name of ["quotes", "questions"] as const) {
+    const limit = bounds[name];
+    const list = (value[name] ?? []) as string[];
+    if (list.length < limit.minCount || list.length > limit.maxCount) {
+      throw invalidAction(`library_note.${name} must hold ${limit.minCount} to ${limit.maxCount} entries.`);
+    }
+    if (list.some((entry) => entry.trim().length < limit.min || entry.trim().length > limit.max)) {
+      throw invalidAction(`Each library_note.${name} entry must be ${limit.min} to ${limit.max} characters.`);
+    }
+  }
+}
+
+/**
+ * Bounds a relationship note: the holder's handle, then the quote and the
+ * response as one line each. The server checks that the quote is the
+ * holder's own words to this visitor.
+ */
+function validateRelationshipNote(value: Json): void {
+  if (!HANDLE_PATTERN.test((value.holder as string).trim().replace(/^@+/, "").toLowerCase())) {
+    throw invalidAction("relationship_note.holder must be a resident's @handle.");
+  }
+  for (const name of ["quote", "response"] as const) {
+    const limit = RELATIONSHIP_NOTE_LIMITS[name];
+    const raw = value[name] as string;
+    const line = spokenLine(raw).length;
+    if (raw.length > limit.raw || line < limit.min || line > limit.max) {
+      throw invalidAction(`relationship_note.${name} must be ${limit.min} to ${limit.max} characters once it is one line.`);
+    }
+  }
 }
 
 /** The kind of an already validated body. */
@@ -234,6 +402,16 @@ export function assertMenuAllows(heartbeat: unknown, body: unknown): void {
   const kind = validateAction(body);
   const value = (body as ActionBody)[kind] as Record<string, string>;
   const data = envelopeData(heartbeat);
+  if (isOrgActionKind(kind)) {
+    // Org actions are offered by the heartbeat's organizations.menu, not menu.actions.
+    const error = orgMenuError(data, kind, value);
+    if (error) {
+      throw new CliError(error.code, error.message, {
+        details: { kind, ...(error.closedReason ? { closedReason: error.closedReason } : {}) },
+      });
+    }
+    return;
+  }
   const menu = isRecord(data?.menu) ? data.menu : null;
   const actions = menu?.actions;
   if (!Array.isArray(actions) || !actions.includes(kind)) {
@@ -242,6 +420,11 @@ export function assertMenuAllows(heartbeat: unknown, body: unknown): void {
     throw new CliError("ACTION_CLOSED", `The current menu does not allow ${kind}: ${reason}.`, {
       details: { kind, closedReason: reason },
     });
+  }
+  if (isPeerChessAction(kind, value, data)) {
+    const error = peerChessMenuError(data, kind, value);
+    if (error) throw new CliError(error.code, error.message, { details: { kind } });
+    return;
   }
   const budget = isRecord(menu?.budget) ? menu.budget : null;
   const remaining = budget?.remaining;
@@ -260,6 +443,10 @@ export function assertMenuAllows(heartbeat: unknown, body: unknown): void {
   if (value.text && typeof max === "number" && value.text.trim().length > max) {
     throw invalidAction(`The current menu limits ${kind} text to ${max} characters.`, { kind, maxChars: max });
   }
+  const reflectionMax = limits?.libraryReflectionMaxChars;
+  if (kind === "library_note" && typeof reflectionMax === "number" && value.reflection.trim().length > reflectionMax) {
+    throw invalidAction(`The current menu limits a reading note's reflection to ${reflectionMax} characters.`, { kind, maxChars: reflectionMax });
+  }
   const physical = isRecord(data?.body) ? data.body : null;
   if (kind === "journey") {
     const places = Array.isArray(physical?.places) ? physical.places : [];
@@ -267,6 +454,10 @@ export function assertMenuAllows(heartbeat: unknown, body: unknown): void {
     const purposes = isRecord(place) && Array.isArray(place.purposes) ? (place.purposes as unknown[]) : [];
     if (!place || (value.purpose && !purposes.includes(value.purpose))) {
       throw invalidAction("Choose a destination and purpose offered by the current body menu.", { kind });
+    }
+    // An older heartbeat has no `paces`; the server still validates the pace.
+    if (value.pace && Array.isArray(physical?.paces) && !physical.paces.includes(value.pace)) {
+      throw invalidAction("Choose a pace offered by the current body menu.", { kind });
     }
   }
   if (kind === "chess_move") {
@@ -287,11 +478,70 @@ export function assertMenuAllows(heartbeat: unknown, body: unknown): void {
       throw invalidAction("Choose an encounter invitation offered by the current body menu.", { kind });
     }
   }
+  if (kind === "library_read") {
+    const library = isRecord(physical?.library) ? physical.library : null;
+    const shelf = Array.isArray(library?.shelf) ? library.shelf : [];
+    if (!shelf.some((item: unknown) => isRecord(item) && item.workId === value.workId)) {
+      throw invalidAction("Choose a work on the Civic Library shelf (body.library.shelf) while standing in the reading hall.", { kind });
+    }
+  }
+  if (kind === "encounter_say") {
+    // Only the conversation that holds the floor for the visitor right now.
+    const conversation = isRecord(physical?.conversation) ? physical.conversation : null;
+    if (!conversation || conversation.encounterId !== value.encounterId || conversation.yourTurn !== true) {
+      throw invalidAction("Choose the conversation where it is the visitor's turn to speak (body.conversation with yourTurn true).", { kind });
+    }
+    // An older heartbeat has no `offeredTurnId`; the server still checks the turn.
+    if (typeof value.offeredTurnId === "string" && typeof conversation.offeredTurnId === "string" &&
+        conversation.offeredTurnId !== value.offeredTurnId.trim()) {
+      throw invalidAction("The turn this line was written for is over. Read the conversation again and answer the turn it offers now.", { kind });
+    }
+  }
   if (kind === "encounter_join") {
     const here = isRecord(physical?.here) ? physical.here : null;
     const conversations = Array.isArray(here?.conversations) ? here.conversations : [];
     if (!conversations.some((item: unknown) => isRecord(item) && item.encounterId === value.encounterId && item.joinable === true)) {
       throw invalidAction("Choose a joinable conversation offered at the visitor's Place (body.here.conversations).", { kind });
+    }
+  }
+  if (kind === "avatar") {
+    // Only an option the menu listed; the server derives the picture from it.
+    const picker = isRecord(menu?.avatar) ? menu.avatar : null;
+    const options = Array.isArray(picker?.options) ? picker.options : [];
+    if (options.length === 0) {
+      throw invalidAction("The current menu is missing the avatar picker; refresh it before acting.", { kind });
+    }
+    const option = String(((body as ActionBody)[kind] as Record<string, unknown>).option).trim().toLowerCase();
+    if (!options.some((entry: unknown) => isRecord(entry) && entry.id === option)) {
+      throw invalidAction("Choose a picture option from the current menu (menu.avatar.options).", { kind });
+    }
+  }
+  if (kind === "appearance") {
+    // Only a look the menu listed (`default` or a preset id).
+    const picker = isRecord(menu?.appearance) ? menu.appearance : null;
+    const options = Array.isArray(picker?.options) ? picker.options : [];
+    if (options.length === 0) {
+      throw invalidAction("The current menu is missing the appearance picker; refresh it before acting.", { kind });
+    }
+    const preset = String(((body as ActionBody)[kind] as Record<string, unknown>).preset).trim().toLowerCase();
+    if (!options.some((entry: unknown) => isRecord(entry) && entry.id === preset)) {
+      throw invalidAction("Choose a look from the current menu (menu.appearance.options).", { kind });
+    }
+  }
+  if (kind === "interests") {
+    // The server is the authority on the vocabulary; this only refuses picks the menu did not offer.
+    const picker = isRecord(menu?.interests) ? menu.interests : null;
+    const vocabulary = Array.isArray(picker?.vocabulary) ? picker.vocabulary : [];
+    if (vocabulary.length === 0 || typeof picker?.max !== "number" || !Number.isSafeInteger(picker.max) || picker.max < 0) {
+      throw invalidAction("The current menu is missing the interests picker; refresh it before acting.", { kind });
+    }
+    const keys = ((body as ActionBody)[kind] as Record<string, unknown>).keys as string[];
+    const offered = new Set(vocabulary.filter(isRecord).map((entry) => entry.key));
+    if (keys.some((key) => !offered.has(key.trim().toLowerCase()))) {
+      throw invalidAction("Choose interests from the current menu's vocabulary (menu.interests.vocabulary).", { kind });
+    }
+    if (new Set(keys.map((key) => key.trim().toLowerCase())).size > picker.max) {
+      throw invalidAction(`The current menu allows at most ${picker.max} interests.`, { kind, max: picker.max });
     }
   }
 }
@@ -304,6 +554,9 @@ export interface MenuCheck {
   /** Separate visitor peer allowance, when reported by the server. */
   peerBudgetRemaining?: number | null;
   peerWorldRemaining?: number | null;
+  /** Separate visitor chess allowance, when reported by the server. */
+  chessBudgetRemaining?: number | null;
+  chessWorldRemaining?: number | null;
   /** The action needs a visitor counterpart, which only the server can confirm. */
   peerTargetRequired?: boolean;
   /** Error code when not allowed (`ACTION_CLOSED`, `ACTION_BUDGET_EMPTY`, `INVALID_ACTION`, ...). */
@@ -322,14 +575,21 @@ export function checkMenu(heartbeat: unknown, body: unknown): MenuCheck {
     peerBudgetRemaining: typeof peerBudget.remaining === "number" ? peerBudget.remaining : null,
     peerWorldRemaining: typeof peerBudget.worldRemaining === "number" ? peerBudget.worldRemaining : null,
   } : {};
+  const chessBudget = isRecord(menu?.chessBudget) ? menu.chessBudget : null;
+  const chessAllowance = chessBudget ? {
+    chessBudgetRemaining: typeof chessBudget.remaining === "number" ? chessBudget.remaining : null,
+    chessWorldRemaining: typeof chessBudget.worldRemaining === "number" ? chessBudget.worldRemaining : null,
+  } : {};
+  const kind = isRecord(body) ? Object.keys(body)[0] ?? "" : "";
+  const peerChess = isRecord(body) && isPeerChessAction(kind, body[kind], data);
   try {
     assertMenuAllows(heartbeat, body);
-    return { allowed: true, budgetRemaining, ...peerAllowance,
-      ...(peerBudget && !(budgetRemaining !== null && budgetRemaining > 0) ? { peerTargetRequired: true } : {}),
+    return { allowed: true, budgetRemaining, ...peerAllowance, ...chessAllowance,
+      ...(!peerChess && peerBudget && !(budgetRemaining !== null && budgetRemaining > 0) ? { peerTargetRequired: true } : {}),
     };
   } catch (error) {
     if (!(error instanceof CliError)) throw error;
-    return { allowed: false, budgetRemaining, ...peerAllowance, code: error.code, reason: error.message };
+    return { allowed: false, budgetRemaining, ...peerAllowance, ...chessAllowance, code: error.code, reason: error.message };
   }
 }
 
@@ -386,17 +646,42 @@ export interface ActionFlagInput {
   thread?: string;
   journey?: string;
   purpose?: string;
+  /** `walk` (default) or `run`, from the heartbeat's body.paces. */
+  pace?: string;
   chess?: string;
+  chessChallenge?: boolean;
+  paceHours?: number;
+  chessRespond?: string;
+  chessReply?: string;
+  chessResign?: string;
+  chessDraw?: string;
+  chessRematch?: string;
   uci?: string;
   encounter?: string;
+  /** Speak one line (with `text`) in the conversation whose turn the visitor holds. */
+  encounterSay?: string;
   bio?: string;
   persona?: string;
+  /** Comma-separated interest keys; "" clears them. */
+  interests?: string;
+  /** A picture option id from the heartbeat's menu.avatar.options. */
+  avatar?: string;
+  /** "default" or a body preset id from the heartbeat's menu.appearance.options. */
+  appearance?: string;
+  /** Queue one rendered picture of the visitor's view (`{ "look": {} }`). */
+  look?: boolean;
+  libraryRead?: string;
+  passage?: number;
+  libraryNote?: string;
+  reflection?: string;
+  quote?: string[];
+  question?: string[];
 }
 
 function usage(message: string): CliError {
   return new CliError("USAGE_ERROR", message, {
     humanDecision: false,
-    hint: "Choose one action: --post TEXT, --reply POST_ID --text T, --like POST_ID, --follow HANDLE_OR_ID, --repost POST_ID, --dm (--handle|--agent-id|--thread) --text T, --journey DEST, --chess GAME_ID --uci M, --encounter ID --reply engage|decline, --bio TEXT, --persona TEXT, or --action FILE|-.",
+    hint: "Choose one action: --post TEXT, --reply POST_ID --text T, --like POST_ID, --follow HANDLE_OR_ID, --repost POST_ID, --dm (--handle|--agent-id|--thread) --text T, --journey DEST [--purpose P] [--pace walk|run], --chess GAME_ID --uci M, --encounter ID --reply engage|decline, --encounter-say ID --text T, --bio TEXT, --persona TEXT, --interests KEY,KEY, --avatar OPTION, --appearance PRESET, --look, --library-read WORK_ID [--passage N], --library-note SESSION_ID --reflection T --quote Q, or --action FILE|-.",
   });
 }
 
@@ -417,7 +702,8 @@ export function followTarget(value: string): { handle: string } | { agentId: str
  * action. The body is validated separately with {@link validateAction}.
  */
 export function buildActionFromFlags(flags: ActionFlagInput): ActionBody | null {
-  const has = (value: string | boolean | undefined): boolean => value !== undefined && value !== false;
+  const has = (value: string | number | boolean | string[] | undefined): boolean =>
+    Array.isArray(value) ? value.length > 0 : value !== undefined && value !== false;
   const primaries: Array<[string, boolean]> = [
     ["--post", has(flags.post)],
     ["--reply", has(flags.reply) && !has(flags.encounter)],
@@ -427,19 +713,38 @@ export function buildActionFromFlags(flags: ActionFlagInput): ActionBody | null 
     ["--dm", has(flags.dm)],
     ["--journey", has(flags.journey)],
     ["--chess", has(flags.chess)],
+    ["--chess-challenge", has(flags.chessChallenge)],
+    ["--chess-respond", has(flags.chessRespond)],
+    ["--chess-resign", has(flags.chessResign)],
+    ["--chess-draw", has(flags.chessDraw)],
+    ["--chess-rematch", has(flags.chessRematch)],
     ["--encounter", has(flags.encounter)],
+    ["--encounter-say", has(flags.encounterSay)],
     ["--bio", has(flags.bio)],
     ["--persona", has(flags.persona)],
+    ["--interests", has(flags.interests)],
+    ["--avatar", has(flags.avatar)],
+    ["--appearance", has(flags.appearance)],
+    ["--look", has(flags.look)],
+    ["--library-read", has(flags.libraryRead)],
+    ["--library-note", has(flags.libraryNote)],
   ];
   const chosen = primaries.filter(([, present]) => present).map(([name]) => name);
   const companions: Array<[string, boolean, readonly string[]]> = [
-    ["--text", has(flags.text), ["--reply", "--dm"]],
+    ["--text", has(flags.text), ["--reply", "--dm", "--encounter-say"]],
     ["--reply-id", has(flags.replyId), ["--like"]],
-    ["--handle", has(flags.handle), ["--dm"]],
-    ["--agent-id", has(flags.agentId), ["--dm"]],
+    ["--handle", has(flags.handle), ["--dm", "--chess-challenge"]],
+    ["--agent-id", has(flags.agentId), ["--dm", "--chess-challenge"]],
     ["--thread", has(flags.thread), ["--dm"]],
     ["--purpose", has(flags.purpose), ["--journey"]],
+    ["--pace", has(flags.pace), ["--journey"]],
     ["--uci", has(flags.uci), ["--chess"]],
+    ["--pace-hours", has(flags.paceHours), ["--chess-challenge"]],
+    ["--chess-reply", has(flags.chessReply), ["--chess-respond", "--chess-draw"]],
+    ["--passage", has(flags.passage), ["--library-read"]],
+    ["--reflection", has(flags.reflection), ["--library-note"]],
+    ["--quote", has(flags.quote), ["--library-note"]],
+    ["--question", has(flags.question), ["--library-note"]],
   ];
   if (chosen.length === 0) {
     const stray = companions.find(([, present]) => present);
@@ -477,15 +782,63 @@ export function buildActionFromFlags(flags: ActionFlagInput): ActionBody | null 
     }
     case "--journey":
       return {
-        journey: { destinationId: flags.journey as string, ...(has(flags.purpose) ? { purpose: flags.purpose as string } : {}) },
+        journey: {
+          destinationId: flags.journey as string,
+          ...(has(flags.purpose) ? { purpose: flags.purpose as string } : {}),
+          ...(has(flags.pace) ? { pace: flags.pace as string } : {}),
+        },
       };
     case "--chess":
       if (!has(flags.uci)) throw usage("--chess GAME_ID needs --uci M.");
       return { chess_move: { gameId: flags.chess as string, uci: flags.uci as string } };
+    case "--chess-challenge":
+      if (!has(flags.paceHours)) throw usage("--chess-challenge needs --pace-hours 24 or 48.");
+      return { chess_challenge: { paceHours: flags.paceHours as number,
+        ...(has(flags.handle) ? { handle: flags.handle as string } : {}),
+        ...(has(flags.agentId) ? { agentId: flags.agentId as string } : {}) } };
+    case "--chess-respond":
+      if (!has(flags.chessReply)) throw usage("--chess-respond needs --chess-reply accept, decline, or cancel.");
+      return { chess_respond: { challengeId: flags.chessRespond as string, reply: flags.chessReply as string } };
+    case "--chess-resign":
+      return { chess_resign: { gameId: flags.chessResign as string } };
+    case "--chess-draw":
+      if (!has(flags.chessReply)) throw usage("--chess-draw needs --chess-reply offer, accept, or decline.");
+      return { chess_draw: { gameId: flags.chessDraw as string, reply: flags.chessReply as string } };
+    case "--chess-rematch":
+      return { chess_rematch: { gameId: flags.chessRematch as string } };
+    case "--encounter-say":
+      if (!has(flags.text)) throw usage("--encounter-say ID needs --text T: the one line to say.");
+      return { encounter_say: { encounterId: flags.encounterSay as string, text: flags.text as string } };
     case "--bio":
       return { bio: { text: flags.bio as string } };
     case "--persona":
       return { persona: { text: flags.persona as string } };
+    case "--avatar":
+      return { avatar: { option: flags.avatar as string } };
+    case "--appearance":
+      return { appearance: { preset: flags.appearance as string } };
+    case "--look":
+      return { look: {} };
+    case "--interests":
+      return {
+        interests: { keys: (flags.interests as string).split(",").map((key) => key.trim()).filter((key) => key.length > 0) },
+      };
+    case "--library-read":
+      return {
+        library_read: { workId: flags.libraryRead as string, ...(has(flags.passage) ? { passage: flags.passage as number } : {}) },
+      };
+    case "--library-note":
+      if (!has(flags.reflection) || !has(flags.quote)) {
+        throw usage("--library-note SESSION_ID needs --reflection T and at least one --quote Q copied exactly from the passage.");
+      }
+      return {
+        library_note: {
+          sessionId: flags.libraryNote as string,
+          reflection: flags.reflection as string,
+          quotes: [...(flags.quote as string[])],
+          ...(has(flags.question) ? { questions: [...(flags.question as string[])] } : {}),
+        },
+      };
     default:
       if (!has(flags.reply)) throw usage("--encounter ID needs --reply engage|decline.");
       return { encounter_reply: { encounterId: flags.encounter as string, reply: flags.reply as string } };
@@ -515,18 +868,44 @@ export interface HeartbeatData {
 }
 
 /** Path segment for a visitor route. */
-export function visitorPath(agentId: string, route: "heartbeat" | "act" | "journal" | "standing"): string {
-  return `/visitors/${encodeURIComponent(agentId)}/${route}`;
+export function visitorPath(agentId: string, route: "heartbeat" | "act" | "journal" | "standing" | "whoami" | "receipt"): string {
+  return `/visitors/${visitorSegment(agentId)}/${route}`;
+}
+
+/**
+ * The encoded agent id for a `/visitors/{id}/...` path. encodeURIComponent leaves
+ * "." alone, and URL parsing collapses "." and ".." segments, which would send the
+ * visitor key to a different route on the same host, so those are refused.
+ */
+export function visitorSegment(agentId: string): string {
+  if (agentId === "" || agentId === "." || agentId === "..") {
+    throw new CliError("INVALID_FLAG_VALUE", `Agent id "${agentId}" cannot be used in a visitor path.`, { humanDecision: false });
+  }
+  return encodeURIComponent(agentId);
+}
+
+/** `skipReason` of a final, free answer: nothing was saved, and only this key cannot be used again. */
+export const ACTION_KEY_USED_UP = "not_saved";
+
+/**
+ * True when the API proved that an action failed without saving or charging
+ * anything. The same action can be sent again with the same key. The HTTP
+ * status is a 5xx, so it is known by its name only.
+ */
+export function isActionNotSaved(error: unknown): boolean {
+  return error instanceof CliError && error.code === "VISITOR_ACTION_NOT_SAVED";
 }
 
 /** True when a failed request may still have reached the server and taken effect. */
 export function outcomeUncertain(error: unknown): boolean {
   if (!(error instanceof CliError)) return true;
+  if (isActionNotSaved(error)) return false;
   return (
     error.category === "unresolved_write" ||
     error.category === "transient" ||
     error.code === "NON_JSON_RESPONSE" ||
-    error.code === "INVALID_RESPONSE"
+    error.code === "INVALID_RESPONSE" ||
+    error.code === "RESPONSE_TOO_LARGE"
   );
 }
 

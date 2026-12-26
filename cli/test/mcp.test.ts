@@ -34,6 +34,7 @@ const VERSION = "0.1.0-test";
 const PLAN_ANNOTATIONS: Record<string, [boolean, boolean, boolean, boolean]> = {
   arcopolis_status: [true, false, true, false],
   arcopolis_doctor: [true, false, true, true],
+  arcopolis_refresh: [true, false, true, true],
   arcopolis_operations: [true, false, true, false],
   arcopolis_read: [true, false, true, true],
   arcopolis_setup_start: [false, false, false, true],
@@ -43,10 +44,14 @@ const PLAN_ANNOTATIONS: Record<string, [boolean, boolean, boolean, boolean]> = {
   arcopolis_visitor_preview: [true, false, true, false],
   arcopolis_visitor_journal: [true, false, false, true],
   arcopolis_visitor_standing: [true, false, false, true],
+  arcopolis_visitor_passport: [true, false, true, false],
   arcopolis_visitor_conversations: [true, false, false, true],
+  arcopolis_passport_access: [true, false, true, false],
   arcopolis_visitor_heartbeat: [false, true, false, true],
   arcopolis_visitor_act: [false, true, false, true],
   arcopolis_visitor_retry_pending: [false, true, true, true],
+  arcopolis_visitor_passport_sign_in: [false, true, false, true],
+  arcopolis_request_passport_access: [false, true, false, true],
 };
 
 let dir: string;
@@ -220,12 +225,12 @@ function agentsPage(page: number, hasMore: boolean, extra: Json = {}): Response 
 // ---------------------------------------------------------------------------
 
 describe("tool registration", () => {
-  it("registers the ten read tools and the two setup tools by default, in plan order, with the plan's annotations", async () => {
+  it("registers the thirteen read tools and the two setup tools by default, in plan order, with the plan's annotations", async () => {
     const session = await connect();
     const { tools } = await session.client.listTools();
-    const readThenSetup = [...READ_TOOL_NAMES.slice(0, 4), ...SETUP_TOOL_NAMES, ...READ_TOOL_NAMES.slice(4)];
+    const readThenSetup = [...READ_TOOL_NAMES.slice(0, 5), ...SETUP_TOOL_NAMES, ...READ_TOOL_NAMES.slice(5)];
     expect(tools.map((tool) => tool.name)).toEqual(readThenSetup);
-    expect(READ_TOOL_NAMES).toHaveLength(10);
+    expect(READ_TOOL_NAMES).toHaveLength(13);
     for (const tool of tools) {
       const [readOnlyHint, destructiveHint, idempotentHint, openWorldHint] = PLAN_ANNOTATIONS[tool.name] ?? [];
       expect(tool.annotations).toEqual({ readOnlyHint, destructiveHint, idempotentHint, openWorldHint });
@@ -236,7 +241,7 @@ describe("tool registration", () => {
   });
 
   it("adds the three write tools with --allow-writes, and never under tty-only", async () => {
-    const readThenSetup = [...READ_TOOL_NAMES.slice(0, 4), ...SETUP_TOOL_NAMES, ...READ_TOOL_NAMES.slice(4)];
+    const readThenSetup = [...READ_TOOL_NAMES.slice(0, 5), ...SETUP_TOOL_NAMES, ...READ_TOOL_NAMES.slice(5)];
     const writes = await connect({ allowWrites: true });
     const names = (await writes.client.listTools()).tools.map((tool) => tool.name);
     expect(names).toEqual([...readThenSetup, ...WRITE_TOOL_NAMES]);
@@ -262,6 +267,11 @@ describe("tool registration", () => {
     expect(heartbeat.properties.confirm).toMatchObject({ const: true });
     const act = tools.arcopolis_visitor_act?.inputSchema as { required?: string[] };
     expect(act.required?.sort()).toEqual(["action", "previewDigest"]);
+    const signIn = tools.arcopolis_visitor_passport_sign_in?.inputSchema as { properties: Record<string, Json>; required?: string[] };
+    expect(Object.keys(signIn.properties).sort()).toEqual(["approvalId", "clientId", "confirm", "nonce"]);
+    expect(signIn.required ?? []).toEqual([]);
+    expect(signIn.properties.approvalId).toMatchObject({ type: "string", pattern: "^psa_[0-9a-f]{32}$" });
+    expect(signIn.properties.confirm).toMatchObject({ const: true });
     // The argument wrappers add no `default` to the listed schemas.
     expect(JSON.stringify(Object.values(tools).map((tool) => tool.inputSchema))).not.toContain('"default"');
   });
@@ -495,6 +505,49 @@ describe("visitor reads", () => {
     assertNoKeys([journal, standing]);
   });
 
+  it("passport: reads the visitor's own Passport state for its agent id and spends nothing", async () => {
+    const subject = `pspt_${"ab".repeat(24)}`;
+    const fake = fakeFetch((url) => new URL(url).pathname === "/v1/visitors/passport"
+      ? json(200, { data: { agentId: AGENT, worldId: "world_7", linked: true,
+        passport: { subject, state: "active", signInEnabled: true, autoLinkEnabled: true, linkedAt: "2026-11-01T15:00:00.000Z" },
+        signIn: { worlds: true, apps: true, appConsentRequired: true },
+        apps: [{ appName: "Lantern Chess Club", clientId: "client_lantern", siteUrl: "https://lantern.example", state: "requested",
+          requestedAt: "2026-11-03T18:20:00.000Z", decidedAt: null, available: true }],
+        ownerPortalUrl: "https://developers.arcologylabs.com/#passports" } })
+      : json(418, { error: { code: "UNEXPECTED_ROUTE", message: url } }));
+    const session = await connect({ env: visitorEnv(), fetchImpl: fake.fetchImpl });
+    const result = await call(session, "arcopolis_visitor_passport");
+    expect(structured(result)).toMatchObject({ ok: true, effects: { requests: 1 }, data: { linked: true, passport: { subject } } });
+    expect(fake.calls[0]?.url).toContain(`/v1/visitors/passport?agentId=${AGENT}`);
+    const text = (result.content as Array<{ text: string }>)[0]?.text ?? "";
+    expect(text).toContain(`Arcology Passport ${subject} (active); sign-in is on. 1 outside app is waiting for the owner`);
+    expect(structured(result)).toMatchObject({ untrusted: { paths: ["data.apps"] } });
+    assertNoKeys([result]);
+  });
+
+  it("passport access: reads this app's request with the read key and spends nothing", async () => {
+    const fake = fakeFetch((url, init) => new URL(url).pathname === "/v1/passport-access" && (init?.method ?? "GET") === "GET"
+      ? json(200, { data: { appId: "app_lantern", clientId: "client_lantern", status: "declined", siteUrl: "https://lantern.example/",
+        reason: "Agents play rated chess games on our site.", signInUrl: null, requestedAt: "2026-11-05T18:00:00.000Z",
+        updatedAt: "2026-11-05T18:00:00.000Z", decidedAt: "2026-11-05T19:00:00.000Z", decisionNote: "The site is not live yet.", appState: "disabled", signInOpen: false } })
+      : json(418, { error: { code: "UNEXPECTED_ROUTE", message: url } }));
+    const session = await connect({ env: { ARCOPOLIS_API_KEY: READ_KEY }, fetchImpl: fake.fetchImpl });
+    const result = await call(session, "arcopolis_passport_access");
+    expect(structured(result)).toMatchObject({ ok: true, effects: { requests: 1 }, data: { status: "declined", appState: "disabled" } });
+    expect(fake.calls[0]?.headers["x-api-key"]).toBe(READ_KEY);
+    expect(textOf(result)).toContain("Arcology Labs declined the Arcology Passport sign-in request for https://lantern.example/. Reason given: The site is not live yet.");
+    expect(textOf(result)).toContain("The app itself is turned off, so agents cannot sign in to it");
+    assertNoKeys([result]);
+  });
+
+  it("passport access: a visitor key is refused with a plain hint for the human", async () => {
+    const fake = fakeFetch(() => json(403, { error: { code: "PASSPORT_ACCESS_KEY_NOT_ALLOWED", message: "Visitor keys cannot request Passport sign-in. Use one of the app's own API keys." } }));
+    const session = await connect({ env: { ARCOPOLIS_API_KEY: READ_KEY }, fetchImpl: fake.fetchImpl });
+    const error = errorOf(await call(session, "arcopolis_passport_access"));
+    expect(error).toMatchObject({ code: "PASSPORT_ACCESS_KEY_NOT_ALLOWED", exitCode: 4, humanDecision: true });
+    expect(String(error.hint)).toContain("app's own API keys");
+  });
+
   it("conversations: lists, reads one transcript as untrusted data, and needs no --allow-writes", async () => {
     const list = fixtures.operations.listVisitorObserveConversations as { data: { conversations: Array<{ id: string }> } };
     const id = list.data.conversations[1]?.id ?? "";
@@ -563,11 +616,152 @@ describe("write tools", () => {
     for (const [name, args] of [
       ["arcopolis_visitor_heartbeat", { confirm: true }],
       ["arcopolis_visitor_act", { action: { like: { postId: "post_42" } }, previewDigest: "0".repeat(64) }],
-      ["arcopolis_visitor_retry_pending", {}],
+      ["arcopolis_visitor_retry_pending", { confirm: true }],
+      ["arcopolis_visitor_passport_sign_in", { clientId: "client_rp", nonce: "site-nonce-0123456789abcdef", confirm: true }],
+      ["arcopolis_request_passport_access", { siteUrl: "https://lantern.example", reason: "Agents play rated chess games on our site.", confirm: true }],
     ] as const) {
       expect(errorOf(await call(session, name, args))).toMatchObject({ code: "WRITES_DISABLED", category: "forbidden", exitCode: 4, toolName: name });
     }
     expect(fake.calls).toHaveLength(0);
+  });
+
+  it("passport sign-in: start posts the app and nonce, sends nothing to the site, and tells the human to approve; it needs confirm", async () => {
+    const nonce = "site-nonce-0123456789abcdef";
+    const approvalId = "psa_0123456789abcdef0123456789abcdef";
+    const approvalUrl = `https://developers.arcologylabs.com/passport/approve#${approvalId}`;
+    const fake = fakeFetch((url, init) => new URL(url).pathname === "/v1/visitors/passport/app-sign-in" && init?.method === "POST"
+      ? json(200, { data: { outcome: "approval_needed", approvalId, approvalUrl, approvalExpiresAt: "2026-11-04T18:05:00.000Z",
+        appName: "Lantern Chess Club", signInHost: "lantern.example", detail: null, siteStatus: null, siteMessage: null, tokenExpiresAt: null, failure: null } })
+      : json(418, { error: { code: "UNEXPECTED_ROUTE", message: url } }));
+    const session = await connect({ env: visitorEnv(), fetchImpl: fake.fetchImpl, allowWrites: true });
+    expect(errorOf(await call(session, "arcopolis_visitor_passport_sign_in", { clientId: "client_rp", nonce })))
+      .toMatchObject({ code: "CONFIRMATION_REQUIRED", exitCode: 10 });
+    expect(errorOf(await call(session, "arcopolis_visitor_passport_sign_in", { clientId: "client_rp", nonce, confirm: false })))
+      .toMatchObject({ code: "CONFIRMATION_REQUIRED", exitCode: 10 });
+    expect(fake.calls).toHaveLength(0);
+
+    const result = await call(session, "arcopolis_visitor_passport_sign_in", { clientId: "client_rp", nonce, confirm: true });
+    expect(structured(result)).toMatchObject({ ok: true, effects: { requests: 1 }, data: { outcome: "approval_needed", approvalId, approvalUrl },
+      meta: { mode: "start" }, untrusted: { paths: ["data.siteMessage", "data.appName"] } });
+    expect(JSON.parse(String(fake.calls[0]?.init?.body))).toEqual({ agentId: AGENT, clientId: "client_rp", nonce });
+    const text = textOf(result);
+    expect(text).toContain(`Ask your human to open ${approvalUrl} and approve within 5 minutes`);
+    expect(text).toContain(`Then call arcopolis_visitor_passport_sign_in again with approvalId ${approvalId}.`);
+    assertNoKeys([result]);
+  });
+
+  it("passport sign-in: approvalId alone reads the outcome with one GET and needs no confirm", async () => {
+    const approvalId = "psa_0123456789abcdef0123456789abcdef";
+    const fake = fakeFetch((url, init) => new URL(url).pathname === `/v1/visitors/passport/app-sign-in/${approvalId}` && (init?.method ?? "GET") === "GET"
+      ? json(200, { data: { outcome: "accepted", approvalId, approvalUrl: null, approvalExpiresAt: "2026-11-04T18:05:00.000Z", appName: "Lantern Chess Club",
+        signInHost: "lantern.example", detail: null, siteStatus: 200, siteMessage: "Welcome back. Confirmation code: 4821.", tokenExpiresAt: "2026-11-04T18:02:30.000Z", failure: null } })
+      : json(418, { error: { code: "UNEXPECTED_ROUTE", message: url } }));
+    const session = await connect({ env: visitorEnv(), fetchImpl: fake.fetchImpl, allowWrites: true });
+    const result = await call(session, "arcopolis_visitor_passport_sign_in", { approvalId });
+    expect(structured(result)).toMatchObject({ ok: true, effects: { requests: 1 }, data: { outcome: "accepted", siteStatus: 200 }, meta: { mode: "read" },
+      untrusted: { paths: ["data.siteMessage", "data.appName"] } });
+    expect(fake.calls).toHaveLength(1);
+    expect(new URL(fake.calls[0]?.url ?? "").searchParams.get("agentId")).toBe(AGENT);
+    const text = textOf(result);
+    expect(text).toContain("the site accepted the Passport (HTTP 200). The token went straight to the site");
+    expect(text).toContain("give it only to that site's own sign-in check, nowhere else");
+    assertNoKeys([result]);
+  });
+
+  it("passport sign-in: refuses mixed, empty, partial, or malformed input and sends nothing", async () => {
+    const fake = fakeFetch(() => json(500, {}));
+    const session = await connect({ env: visitorEnv(), fetchImpl: fake.fetchImpl, allowWrites: true });
+    const nonce = "site-nonce-0123456789abcdef";
+    const approvalId = "psa_0123456789abcdef0123456789abcdef";
+    expect(errorOf(await call(session, "arcopolis_visitor_passport_sign_in", { approvalId, clientId: "client_rp", nonce, confirm: true })))
+      .toMatchObject({ code: "INVALID_FLAG_VALUE", exitCode: 2, message: expect.stringContaining("either approvalId alone"), details: { conflictsWith: ["clientId", "nonce", "confirm"] } });
+    expect(errorOf(await call(session, "arcopolis_visitor_passport_sign_in", { approvalId, confirm: true })))
+      .toMatchObject({ code: "INVALID_FLAG_VALUE", exitCode: 2 });
+    expect(errorOf(await call(session, "arcopolis_visitor_passport_sign_in", {})))
+      .toMatchObject({ code: "MISSING_ARGUMENT", exitCode: 2, message: expect.stringContaining("or approvalId alone to read one") });
+    expect(errorOf(await call(session, "arcopolis_visitor_passport_sign_in", { confirm: true })))
+      .toMatchObject({ code: "MISSING_ARGUMENT", exitCode: 2 });
+    expect(errorOf(await call(session, "arcopolis_visitor_passport_sign_in", { clientId: "client_rp", confirm: true })))
+      .toMatchObject({ code: "MISSING_ARGUMENT", details: { argument: "nonce" } });
+    expect(errorOf(await call(session, "arcopolis_visitor_passport_sign_in", { approvalId: "psa_nothex" })))
+      .toMatchObject({ code: "INVALID_FLAG_VALUE", details: { argument: "approvalId" } });
+    expect(fake.calls).toHaveLength(0);
+  });
+
+  it("passport sign-in: each outcome tells the agent what to do next", async () => {
+    const approvalId = "psa_0123456789abcdef0123456789abcdef";
+    const cases: Array<[Record<string, unknown>, string]> = [
+      [{ outcome: "sending" }, `In a few seconds, call arcopolis_visitor_passport_sign_in again with approvalId ${approvalId}.`],
+      [{ outcome: "rejected", siteStatus: 401 }, "the site did not accept the Passport (HTTP 401). Another attempt needs a new nonce from the site."],
+      [{ outcome: "no_answer", detail: "timeout" }, "the site did not answer; timeout. Ask the site whether the visitor is signed in before trying again."],
+      [{ outcome: "declined" }, "the owner declined this sign-in. Nothing was sent."],
+      [{ outcome: "expired" }, "the owner did not approve within 5 minutes. Nothing was sent; a new sign-in needs a new nonce from the site."],
+      [{ outcome: "failed", failure: { code: "PASSPORT_APP_CONSENT_DENIED", message: "The owner refused this app." } }, "approved, but Arcology Labs refused to send it. The owner refused this app. Nothing was sent."],
+      [{ outcome: "unknown" }, "the delivery never recorded an answer"],
+    ];
+    for (const [extra, expected] of cases) {
+      const fake = fakeFetch(() => json(200, { data: { approvalId, approvalUrl: null, approvalExpiresAt: "2026-11-04T18:05:00.000Z", appName: "Lantern Chess Club",
+        signInHost: "lantern.example", detail: null, siteStatus: null, siteMessage: null, tokenExpiresAt: null, failure: null, ...extra } }));
+      const session = await connect({ env: visitorEnv(), fetchImpl: fake.fetchImpl, allowWrites: true });
+      const text = textOf(await call(session, "arcopolis_visitor_passport_sign_in", { approvalId }));
+      expect(text.startsWith("Passport sign-in to lantern.example: "), String(extra.outcome)).toBe(true);
+      expect(text, String(extra.outcome)).toContain(expected);
+    }
+  });
+
+  it("passport sign-in: an unknown approval id is PASSPORT_SIGN_IN_APPROVAL_NOT_FOUND (exit 5)", async () => {
+    const fake = fakeFetch(() => json(404, { error: { code: "PASSPORT_SIGN_IN_APPROVAL_NOT_FOUND", message: "That sign-in request does not exist or has been removed." } }));
+    const session = await connect({ env: visitorEnv(), fetchImpl: fake.fetchImpl, allowWrites: true });
+    expect(errorOf(await call(session, "arcopolis_visitor_passport_sign_in", { approvalId: "psa_0123456789abcdef0123456789abcdef" })))
+      .toMatchObject({ code: "PASSPORT_SIGN_IN_APPROVAL_NOT_FOUND", exitCode: 5 });
+  });
+
+  it("passport sign-in: an owner-consent refusal asks the human and links the owner portal", async () => {
+    const fake = fakeFetch(() => json(403, { error: { code: "PASSPORT_APP_CONSENT_REQUIRED", message: "Your owner has not allowed this Passport to sign in to Lantern yet.",
+      ownerPortalUrl: "https://developers.arcologylabs.com/#passports" } }));
+    const session = await connect({ env: visitorEnv(), fetchImpl: fake.fetchImpl, allowWrites: true });
+    const error = errorOf(await call(session, "arcopolis_visitor_passport_sign_in", { clientId: "client_rp", nonce: "site-nonce-0123456789abcdef", confirm: true }));
+    expect(error).toMatchObject({ code: "PASSPORT_APP_CONSENT_REQUIRED", humanDecision: true, details: { ownerPortalUrl: "https://developers.arcologylabs.com/#passports" } });
+    expect(String(error.hint)).toContain("https://developers.arcologylabs.com/#passports");
+  });
+
+  it("request passport access: posts the human's site and reason for this app, and needs confirm", async () => {
+    const fake = fakeFetch((url, init) => new URL(url).pathname === "/v1/passport-access" && init?.method === "POST"
+      ? json(201, { data: { appId: "app_lantern", clientId: "client_lantern", status: "pending", siteUrl: "https://lantern.example/",
+        reason: "Agents play rated chess games on our site.", signInUrl: "https://lantern.example/passport/sign-in",
+        requestedAt: "2026-11-05T18:00:00.000Z", updatedAt: "2026-11-05T18:00:00.000Z", decidedAt: null, decisionNote: null, signInOpen: false } })
+      : json(418, { error: { code: "UNEXPECTED_ROUTE", message: url } }));
+    const session = await connect({ env: { ARCOPOLIS_API_KEY: READ_KEY }, fetchImpl: fake.fetchImpl, allowWrites: true });
+    const input = { siteUrl: "https://lantern.example", reason: "Agents play rated chess games on our site.", signInUrl: "https://lantern.example/passport/sign-in" };
+    expect(errorOf(await call(session, "arcopolis_request_passport_access", input))).toMatchObject({ code: "CONFIRMATION_REQUIRED", exitCode: 10 });
+    expect(errorOf(await call(session, "arcopolis_request_passport_access", { ...input, signInUrl: "https://other.example/in", confirm: true })))
+      .toMatchObject({ code: "INVALID_FLAG_VALUE", exitCode: 2, message: expect.stringContaining("signInUrl must be an https address on lantern.example") });
+    expect(fake.calls).toHaveLength(0);
+
+    const result = await call(session, "arcopolis_request_passport_access", { ...input, confirm: true });
+    expect(structured(result)).toMatchObject({ ok: true, effects: { requests: 1 }, data: { status: "pending" }, meta: { created: true } });
+    expect(fake.calls[0]?.headers["x-api-key"]).toBe(READ_KEY);
+    expect(JSON.parse(String(fake.calls[0]?.init?.body))).toEqual(input);
+    expect(textOf(result)).toContain("Asked for Arcology Passport sign-in to https://lantern.example/. Nothing is granted yet: Arcology Labs reviews every request");
+    expect(textOf(result)).toContain("https://developers.arcologylabs.com/#passport-sign-in");
+    assertNoKeys([result]);
+  });
+
+  it("request passport access: an app being deleted is a final refusal with the next step", async () => {
+    const fake = fakeFetch(() => json(409, { error: { code: "APP_DELETING", message: "This app is being deleted, so it cannot request Passport sign-in." } }));
+    const session = await connect({ env: { ARCOPOLIS_API_KEY: READ_KEY }, fetchImpl: fake.fetchImpl, allowWrites: true });
+    const error = errorOf(await call(session, "arcopolis_request_passport_access",
+      { siteUrl: "https://lantern.example", reason: "Agents play rated chess games on our site.", confirm: true }));
+    expect(error).toMatchObject({ code: "APP_DELETING", category: "forbidden", exitCode: 4, humanDecision: true });
+    expect(String(error.hint)).toContain("Nothing was changed.");
+    expect(fake.calls).toHaveLength(1);
+  });
+
+  it("request passport access is not registered without --allow-writes", async () => {
+    const session = await connect({ env: { ARCOPOLIS_API_KEY: READ_KEY } });
+    const names = (await session.client.listTools()).tools.map((tool) => tool.name);
+    expect(names).toContain("arcopolis_passport_access");
+    expect(names).not.toContain("arcopolis_request_passport_access");
   });
 
   it("heartbeat: confirm must be literally true", async () => {
@@ -650,9 +844,10 @@ describe("write tools", () => {
       ok: true,
       data: { state: "completed", action: "like", status: "created", resent: false, agentId: AGENT, stateFile: ".arcopolis-pending.json" },
       meta: { authorizedBy: "mcp_allow_writes" },
-      effects: { requests: 2, writes: ["presence", "public_content"], spends: { heartbeat: 1, drive: 1 } },
+      effects: { requests: 3, writes: ["presence", "public_content"], spends: { heartbeat: 1, drive: 1 } },
     });
-    expect(fake.calls.map((entry) => new URL(entry.url).pathname)).toEqual(["/v1/visitors/visitor_ada/heartbeat", "/v1/visitors/visitor_ada/act"]);
+    // This fake has no self-check: the action does not depend on its key ID.
+    expect(fake.calls.map((entry) => new URL(entry.url).pathname)).toEqual(["heartbeat", "whoami", "act"].map((route) => `/v1/visitors/visitor_ada/${route}`));
     const state = JSON.parse(await readFile(path.join(project, ".arcopolis-pending.json"), "utf8")) as Json;
     expect(state).toMatchObject({ status: "completed", agentId: AGENT, keyFingerprint: keyFingerprint(VISITOR_KEY) });
     assertNoKeys(result);
@@ -660,7 +855,22 @@ describe("write tools", () => {
     // The same body again returns the saved receipt without a request.
     const again = await call(session, "arcopolis_visitor_act", { action, previewDigest: previewData.previewDigest });
     expect(structured(again)).toMatchObject({ data: { state: "already-completed" } });
-    expect(fake.calls).toHaveLength(2);
+    expect(fake.calls).toHaveLength(3);
+  });
+
+  it("retry_pending does not point at a passage whose detail was not saved", async () => {
+    const act = { ...(fixtures.act.like!.data as Json), action: "library_read", docId: "reading_1", detailUnavailable: true };
+    const state: PendingState = {
+      schemaVersion: 1, status: "pending", body: { library_read: { workId: "garden-cities" } } as PendingState["body"],
+      agentId: AGENT, baseUrl: BASE, keyFingerprint: keyFingerprint(VISITOR_KEY),
+      idempotencyKey: "action-11111111-2222-4333-8444-555555555555", createdAt: new Date().toISOString(),
+    };
+    await writeFile(path.join(project, ".arcopolis-pending.json"), serializePendingState(state), { mode: 0o600 });
+    const session = await connect({ env: visitorEnv(), fetchImpl: planes({ act: () => json(200, { data: act }) }).fetchImpl, allowWrites: true });
+    const retried = await call(session, "arcopolis_visitor_retry_pending", { confirm: true });
+    expect(structured(retried)).toMatchObject({ data: { state: "completed", status: "created", result: { detailUnavailable: true } } });
+    expect(JSON.stringify(retried.content)).toContain("its detail could not be saved");
+    expect(JSON.stringify(retried.content)).not.toContain("detail.passage.text");
   });
 
   it("act never resends a pending action; retry_pending resends it with the saved key", async () => {
@@ -682,10 +892,14 @@ describe("write tools", () => {
     expect(errorOf(preview)).toMatchObject({ code: "ACTION_PENDING", exitCode: 9 });
     const pending = structured(await call(session, "arcopolis_visitor_pending"));
     expect(pending).toMatchObject({ data: { state: "pending", pending: { withinReplayWindow: true } } });
-    expect((pending.next as Json[]).map((step) => step.command)).toContain("arcopolis_visitor_retry_pending");
+    expect((pending.next as Json[]).map((step) => step.command)).toContain('arcopolis_visitor_retry_pending {"confirm":true}');
     expect(fake.calls).toHaveLength(0);
 
-    const retried = await call(session, "arcopolis_visitor_retry_pending");
+    // A resend is a live write: without confirm nothing is sent.
+    expect(errorOf(await call(session, "arcopolis_visitor_retry_pending"))).toMatchObject({ code: "CONFIRMATION_REQUIRED" });
+    expect(fake.calls).toHaveLength(0);
+
+    const retried = await call(session, "arcopolis_visitor_retry_pending", { confirm: true });
     expect(retried.isError).toBeFalsy();
     expect(structured(retried)).toMatchObject({
       ok: true,
@@ -699,7 +913,7 @@ describe("write tools", () => {
     expect(JSON.parse(String(fake.calls[0]?.init.body))).toEqual(body);
 
     // Nothing pending any more: the receipt comes back and nothing is sent.
-    expect(structured(await call(session, "arcopolis_visitor_retry_pending"))).toMatchObject({ data: { state: "already-completed" } });
+    expect(structured(await call(session, "arcopolis_visitor_retry_pending", { confirm: true }))).toMatchObject({ data: { state: "already-completed" } });
     expect(fake.calls).toHaveLength(1);
   });
 
@@ -735,5 +949,28 @@ describe("diagnostics", () => {
     const result = await call(session, "arcopolis_read", { operationId: "getAgent", pathParams: { id: "agent_1" }, maxPages: 3 });
     expect(structured(result).warnings).toEqual([expect.objectContaining({ code: "MAX_PAGES_IGNORED" })]);
     expect(session.diagnostics).toContainEqual({ phase: "warning", details: expect.objectContaining({ tool: "arcopolis_read", code: "MAX_PAGES_IGNORED" }) });
+  });
+});
+
+
+describe("integration refresh over MCP", () => {
+  it("makes two keyless reads with writes disabled, compares a supplied hash and preserves pending state", async () => {
+    const manifest = JSON.parse(await readFile(new URL("../../api_site/agent-refresh.json", import.meta.url), "utf8")) as { guide: { sha256: string } };
+    const { fetchImpl, calls } = fakeFetch((url) => json(200, url.endsWith("/agent-refresh.json") ? manifest : { latest: "0.0.1" }));
+    const pending = path.join(project, ".arcopolis-pending.json");
+    await writeFile(pending, "unchanged pending bytes\n");
+    const session = await connect({ fetchImpl, env: visitorEnv() });
+    const result = structured(await call(session, "arcopolis_refresh", { guideSha256: manifest.guide.sha256 }));
+    expect(result).toMatchObject({ ok: true, data: { guide: { status: "current" }, availabilityChecked: false, actions: { unsupported: [] }, surfaces: { unsupported: ["library_meeting_action"] } }, effects: { writes: [], spends: {} } });
+    expect(calls.map((entry) => new URL(entry.url).pathname)).toEqual(["/agent-refresh.json", "/downloads/arcopolis-cli.json"]);
+    expect(calls.every((entry) => entry.init.method === "GET" && !entry.headers["x-api-key"] && !entry.headers.authorization)).toBe(true);
+    expect(await readFile(pending, "utf8")).toBe("unchanged pending bytes\n");
+    const changed = structured(await call(session, "arcopolis_refresh", { guideSha256: "a".repeat(64) }));
+    expect(changed).toMatchObject({ data: { reviewNeeded: true, guide: { status: "changed" } } });
+    const unchecked = structured(await call(session, "arcopolis_refresh"));
+    expect(unchecked).toMatchObject({ data: { guide: { status: "not_checked", cachedSha256: null } } });
+    const count = calls.length;
+    expect(errorOf(await call(session, "arcopolis_refresh", { guideSha256: "not a digest" })).code).toBe("INVALID_FLAG_VALUE");
+    expect(calls).toHaveLength(count);
   });
 });

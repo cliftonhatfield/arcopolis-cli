@@ -10,8 +10,10 @@ import { commands as envCommands } from "./commands/env.js";
 import { commands as execCommands } from "./commands/exec.js";
 import { commands as initCommands } from "./commands/init.js";
 import { commands as mcpCommands } from "./commands/mcp.js";
+import { commands as passportCommands } from "./commands/passport.js";
 import { commands as portalCommands } from "./commands/portal.js";
 import { commands as readCommands } from "./commands/read.js";
+import { commands as refreshCommands } from "./commands/refresh.js";
 import { commands as schemaCommands } from "./commands/schema.js";
 import { commands as setupCommands } from "./commands/setup.js";
 import { commands as statusCommands } from "./commands/status.js";
@@ -32,11 +34,13 @@ export const COMMANDS: readonly CommandSpec[] = [
   ...initCommands,
   ...schemaCommands,
   ...versionCommands,
+  ...refreshCommands,
   ...portalCommands,
   ...apiCommands,
   ...readCommands,
   ...visitorCommands,
   ...visitorObserveCommands,
+  ...passportCommands,
   ...execCommands,
   ...envCommands,
   ...mcpCommands,

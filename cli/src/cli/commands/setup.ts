@@ -529,7 +529,7 @@ async function guidedSetup(ctx: CommandContext, guided: GuidedContext): Promise<
           appName: guided.appName,
           tier: input.tier,
           world: input.world,
-          slug: input.slug ?? slugify(guided.appName),
+          slug: input.slug ?? defaultVisitorSlug(slugify(guided.appName)),
           visitorTermsVersion: guided.visitorTermsVersion,
         });
     throw new CliError(

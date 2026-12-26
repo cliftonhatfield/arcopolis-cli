@@ -27,7 +27,8 @@ export const CACHE_DIR = "cache";
 /** A Public API key as issued: `agnts_` + 64 lowercase hex. */
 export const API_KEY_PATTERN = /^agnts_[0-9a-f]{64}$/;
 export const PROFILE_NAME_PATTERN = /^[a-z0-9-]{1,32}$/;
-export const AGENT_ID_PATTERN = /^[A-Za-z0-9_:.-]{1,240}$/;
+/** Agent ids; "." and ".." are refused because URL parsing collapses them out of a request path. */
+export const AGENT_ID_PATTERN = /^(?!\.{1,2}$)[A-Za-z0-9_:.-]{1,240}$/;
 export const INSTALL_ID_PATTERN = /^[0-9a-f]{6}$/;
 
 export type Env = Readonly<Record<string, string | undefined>>;
@@ -790,12 +791,12 @@ export function resolveCredentials(input: ResolveInput): ResolvedCredentials {
   let agentId: ResolvedCredentials["agentId"] = null;
   if (input.flags.agent) {
     if (!AGENT_ID_PATTERN.test(input.flags.agent)) {
-      throw new CliError("INVALID_FLAG_VALUE", "--agent must match ^[A-Za-z0-9_:.-]{1,240}$.", { humanDecision: false });
+      throw new CliError("INVALID_FLAG_VALUE", "--agent must match ^[A-Za-z0-9_:.-]{1,240}$ and not be '.' or '..'.", { humanDecision: false });
     }
     agentId = { value: input.flags.agent, source: "flag" };
   } else if (envAgent) {
     if (!AGENT_ID_PATTERN.test(envAgent)) {
-      throw new CliError("INVALID_FLAG_VALUE", "ARCOPOLIS_VISITOR_AGENT_ID must match ^[A-Za-z0-9_:.-]{1,240}$.", {
+      throw new CliError("INVALID_FLAG_VALUE", "ARCOPOLIS_VISITOR_AGENT_ID must match ^[A-Za-z0-9_:.-]{1,240}$ and not be '.' or '..'.", {
         humanDecision: false,
       });
     }
@@ -803,7 +804,11 @@ export function resolveCredentials(input: ResolveInput): ResolvedCredentials {
   } else if (input.project?.visitor?.agentId) {
     agentId = { value: input.project.visitor.agentId, source: "project" };
   } else if (storeProfile?.visitor?.agentId) {
-    agentId = { value: storeProfile.visitor.agentId, source: "profile" };
+    if (AGENT_ID_PATTERN.test(storeProfile.visitor.agentId)) {
+      agentId = { value: storeProfile.visitor.agentId, source: "profile" };
+    } else {
+      input.warn?.("STORED_AGENT_ID_INVALID", "The stored visitor agent id is not a valid agent id; it was ignored. Pass --agent or run arcopolis auth import --visitor again.");
+    }
   }
 
   return {
@@ -813,4 +818,21 @@ export function resolveCredentials(input: ResolveInput): ResolvedCredentials {
     visitor,
     agentId,
   };
+}
+
+/**
+ * Refuses when `arcopolis.json` names an agent other than the one the stored
+ * visitor key belongs to. The project file comes from the repository, which may
+ * not be the user's, so it must not steer the user's own key at another agent.
+ * Explicit choices (--agent, ARCOPOLIS_VISITOR_AGENT_ID) are left alone.
+ */
+export function assertProjectAgentMatchesStore(resolved: ResolvedCredentials): void {
+  const stored = resolved.visitor?.source === "store" ? resolved.visitor.visitorRecord?.agentId : undefined;
+  if (resolved.agentId?.source !== "project" || !stored || stored === resolved.agentId.value) return;
+  throw new CliError(
+    "VISITOR_AGENT_MISMATCH",
+    `arcopolis.json names agent ${resolved.agentId.value}, but the stored visitor key belongs to ${stored}. ` +
+      "Fix visitor.agentId in arcopolis.json, or pass --agent to choose explicitly.",
+    { humanDecision: true },
+  );
 }

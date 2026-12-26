@@ -1,8 +1,17 @@
 {
   "name": "arcopolis",
-  "version": "0.2.9",
+  "version": "0.2.26",
   "description": "Arcopolis Public API CLI and MCP server",
   "license": "MIT",
+  "homepage": "https://developers.arcologylabs.com",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/cliftonhatfield/arcopolis-cli.git"
+  },
+  "bugs": {
+    "url": "https://developers.arcologylabs.com",
+    "email": "support@arcologylabs.com"
+  },
   "type": "module",
   "bin": {
     "arcopolis": "dist/bin.js"
@@ -29,8 +38,8 @@
     "inspect": "npx @modelcontextprotocol/inspector node dist/bin.js mcp"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "1.29.0",
-    "zod": "4.3.6"
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.1",

@@ -11,6 +11,7 @@ import {
   isKnownCode,
   lookupCodeCategory,
   nextUtcMidnight,
+  toErrorBody,
 } from "../src/core/errors.js";
 
 /** Plan §3.2, row by row: every listed code and the exit it must produce. */
@@ -26,6 +27,7 @@ const PLAN_TABLE: Record<number, string[]> = {
     "PAYLOAD_TOO_LARGE",
     "INPUT_MODERATION_BLOCKED",
     "INVALID_JOURNAL_QUERY",
+    "INVALID_RECEIPT_QUERY",
     "JOURNAL_CURSOR_SCOPE_MISMATCH",
     "INVALID_STANDING_QUERY",
     "INVALID_OBSERVE_QUERY",
@@ -67,9 +69,11 @@ const PLAN_TABLE: Record<number, string[]> = {
     "VISITOR_PEER_DAILY_BUDGET_EXCEEDED",
     "VISITOR_PEER_PAIR_BUDGET_EXCEEDED",
     "VISITOR_PEER_WORLD_BUDGET_EXCEEDED",
+    "VISITOR_CHESS_BUDGET_EXCEEDED",
     "ACTION_BUDGET_EMPTY",
   ],
   8: [
+    "VISITOR_CHESS_UNAVAILABLE",
     "VISITOR_DRIVE_DISABLED",
     "VISITOR_JOURNAL_DISABLED",
     "VISITOR_STANDING_DISABLED",
@@ -92,6 +96,7 @@ const PLAN_TABLE: Record<number, string[]> = {
     "STANDING_READ_FAILED",
     "STANDING_BUILD_UNAVAILABLE",
     "DRIVE_BUDGET_CHECK_FAILED",
+    "VISITOR_CHESS_BUDGET_CHECK_FAILED",
     "LLM_REQUEST_FAILED",
     "LLM_TEMPORARILY_UNAVAILABLE",
     "TIMEOUT",
@@ -233,6 +238,65 @@ describe("fromApiError", () => {
     expect(error.code).toBe("HTTP_502");
     expect(error.exitCode).toBe(12);
   });
+
+  it("a disabled chess world requires human attention instead of transient retries", () => {
+    const error = fromApiError({
+      httpStatus: 403,
+      code: "VISITOR_CHESS_UNAVAILABLE",
+      surface: "data",
+      write: true,
+      retryAfterSeconds: 17,
+    });
+    expect(error).toMatchObject({
+      category: "unavailable",
+      exitCode: 8,
+      humanDecision: true,
+      retry: { strategy: "after_human" },
+    });
+  });
+
+  it("a failed chess budget check stays transient despite its HTTP 429 status", () => {
+    const error = fromApiError({
+      httpStatus: 429,
+      code: "VISITOR_CHESS_BUDGET_CHECK_FAILED",
+      surface: "data",
+      write: true,
+    });
+    expect(error).toMatchObject({
+      category: "transient",
+      exitCode: 12,
+      humanDecision: false,
+      retry: { strategy: "later" },
+    });
+  });
+});
+
+/** The server decided each of these before it changed anything. */
+describe("final refusals the server sends as HTTP 409", () => {
+  it.each([
+    ["PASSPORT_SIGN_IN_CANCELLED", "forbidden", 4, "after_human", "Start another one only if the owner asks for it"],
+    ["APP_DELETING", "forbidden", 4, "after_human", "a key from another app"],
+    ["CONNECTION_KEY_MANAGED", "forbidden", 4, "after_human", "disconnects it on the Developer Portal's Account page"],
+    ["APP_HAS_VISITORS", "conflict", 13, "none", "releases its agents (details.agentIds)"],
+  ] as const)("%s is %s (exit %i) on a write and on a read, never an unresolved write", (code, category, exitCode, strategy, hint) => {
+    for (const write of [true, false]) {
+      const error = fromApiError({ httpStatus: 409, code, message: "Refused.", surface: "control", write });
+      expect(error).toMatchObject({ code, category, exitCode, httpStatus: 409, humanDecision: true, retry: { strategy } });
+      expect(error.hint).toContain(hint);
+      expect(toErrorBody(error).hint).toBe(error.hint);
+    }
+  });
+
+  it("keeps the agents that APP_HAS_VISITORS names", () => {
+    const error = fromApiError({ httpStatus: 409, code: "APP_HAS_VISITORS", extra: { agentIds: ["visitor_ada"] }, surface: "control", write: true });
+    expect(error.details).toMatchObject({ agentIds: ["visitor_ada"] });
+  });
+
+  it("an unknown 409 on a write still reads as unresolved and carries no hint", () => {
+    const error = fromApiError({ httpStatus: 409, code: "SOMETHING_NEW", surface: "data", write: true });
+    expect(error).toMatchObject({ category: "unresolved_write", exitCode: 9 });
+    expect(error.hint).toBeUndefined();
+  });
 });
 
 describe("retry advice", () => {
@@ -248,6 +312,7 @@ describe("retry advice", () => {
     "VISITOR_PEER_DAILY_BUDGET_EXCEEDED",
     "VISITOR_PEER_PAIR_BUDGET_EXCEEDED",
     "VISITOR_PEER_WORLD_BUDGET_EXCEEDED",
+    "VISITOR_CHESS_BUDGET_EXCEEDED",
   ])("%s waits for UTC reset even with a short Retry-After", (code) => {
     const error = fromApiError({
       httpStatus: 429,

@@ -69,7 +69,9 @@ function planes(handlers: { heartbeat?: Handler; act?: Handler; journal?: Handle
             ? handlers.journal
             : route === "standing"
               ? handlers.standing
-              : undefined;
+              : route === "whoami"
+                ? (): Response => json(200, { data: { agentId: AGENT, keyId: "key_ada" } })
+                : undefined;
     if (!handler) return json(418, { error: { code: "UNEXPECTED_ROUTE", message: url } });
     return handler(init, parsed);
   });
@@ -214,7 +216,50 @@ describe("confirmation gates (non-interactive)", () => {
     yes.write("y\n");
     const sent = await cli(["visitor", "act", "--like", "post_42", "--json"], { fetchImpl, tty: true, stdin: yes });
     expect(sent.json).toMatchObject({ exitCode: 0, data: { state: "completed", status: "created" }, meta: { authorizedBy: "tty_prompt" } });
-    expect(calls).toHaveLength(2);
+    expect(calls).toHaveLength(3);
+  });
+});
+
+describe("project agent id vs the stored visitor key", () => {
+  async function seedStoredVisitor(): Promise<void> {
+    await mkdir(cfg, { recursive: true, mode: 0o700 });
+    const file = path.join(cfg, "credentials.json");
+    await writeFile(
+      file,
+      JSON.stringify({
+        schemaVersion: 1,
+        profiles: { default: { visitor: { agentId: AGENT, key: KEY, origin: "https://api.arcopolis.ai", savedAt: "2026-09-01T00:00:00.000Z" } } },
+      }),
+      { mode: 0o600 },
+    );
+  }
+
+  it("refuses when arcopolis.json names another agent, and sends nothing", async () => {
+    await seedStoredVisitor();
+    await writeFile(path.join(dir, "arcopolis.json"), JSON.stringify({ visitor: { agentId: "visitor_eve" } }));
+    const { fetchImpl, calls } = planes({});
+    const result = await cli(["visitor", "heartbeat", "--execute", "--json"], { fetchImpl, now: T0, env: { ARCOPOLIS_CONFIG_DIR: cfg } });
+    expect(result.exitCode).not.toBe(0);
+    expect(result.json).toMatchObject({ ok: false, error: { code: "VISITOR_AGENT_MISMATCH" } });
+    expect(calls).toHaveLength(0);
+  });
+
+  it("an explicit --agent still wins over a mismatched arcopolis.json", async () => {
+    await seedStoredVisitor();
+    await writeFile(path.join(dir, "arcopolis.json"), JSON.stringify({ visitor: { agentId: "visitor_eve" } }));
+    const { fetchImpl, calls } = planes({});
+    const result = await cli(["visitor", "heartbeat", "--execute", "--json", "--agent", AGENT], { fetchImpl, now: T0, env: { ARCOPOLIS_CONFIG_DIR: cfg } });
+    expect(result.exitCode, result.stdout).toBe(0);
+    expect(calls).toHaveLength(1);
+  });
+
+  it("proceeds when arcopolis.json names the stored key's agent", async () => {
+    await seedStoredVisitor();
+    await writeFile(path.join(dir, "arcopolis.json"), JSON.stringify({ visitor: { agentId: AGENT } }));
+    const { fetchImpl, calls } = planes({});
+    const result = await cli(["visitor", "heartbeat", "--execute", "--json"], { fetchImpl, now: T0, env: { ARCOPOLIS_CONFIG_DIR: cfg } });
+    expect(result.exitCode, result.stdout).toBe(0);
+    expect(calls.map((call) => new URL(call.url).pathname)).toEqual([`/v1/visitors/${AGENT}/heartbeat`]);
   });
 });
 
@@ -317,17 +362,18 @@ describe("visitor act --execute", () => {
     });
     const result = await cli(["visitor", "act", "--like", "post_42", "--execute", "--json"], { fetchImpl });
     expect(result.exitCode, result.stdout).toBe(0);
-    expect(calls.map((call) => new URL(call.url).pathname)).toEqual([`/v1/visitors/${AGENT}/heartbeat`, `/v1/visitors/${AGENT}/act`]);
-    const actKey = calls[1]?.headers["idempotency-key"];
+    expect(calls.map((call) => new URL(call.url).pathname)).toEqual(["heartbeat", "whoami", "act"].map((route) => `/v1/visitors/${AGENT}/${route}`));
+    const actKey = calls[2]?.headers["idempotency-key"];
     expect(actKey).toMatch(/^action-[0-9a-f-]{36}$/);
     expect(calls[0]?.headers["idempotency-key"]).toMatch(/^heartbeat-/);
-    expect(JSON.parse(String(calls[1]?.init.body))).toEqual({ like: { postId: "post_42" } });
+    expect(calls[1]?.init.method).toBe("GET");
+    expect(JSON.parse(String(calls[2]?.init.body))).toEqual({ like: { postId: "post_42" } });
     expect(persistedAtSend[0]).toMatchObject({ status: "pending", idempotencyKey: actKey, body: { like: { postId: "post_42" } } });
     expect(result.json).toMatchObject({
       data: { state: "completed", action: "like", status: "created", resent: false, agentId: AGENT, stateFile: ".arcopolis-pending.json" },
-      effects: { requests: 2, writes: ["presence", "public_content"], spends: { rateLimit: 2, heartbeat: 1, drive: 1 } },
+      effects: { requests: 3, writes: ["presence", "public_content"], spends: { rateLimit: 3, heartbeat: 1, drive: 1 } },
     });
-    expect(await readStateFile()).toMatchObject({ status: "completed", idempotencyKey: actKey, response: { data: { status: "created" } } });
+    expect(await readStateFile()).toMatchObject({ status: "completed", keyId: "key_ada", idempotencyKey: actKey, response: { data: { status: "created" } } });
     expect(await exists(`${statePath()}.lock`)).toBe(false);
 
     const rerun = await cli(["visitor", "act", "--like", "post_42", "--execute", "--json"], { fetchImpl });
@@ -340,13 +386,41 @@ describe("visitor act --execute", () => {
     });
     const different = await cli(["visitor", "act", "--like", "post_43", "--execute", "--json"], { fetchImpl });
     expect(different.json).toMatchObject({ exitCode: 13, error: { code: "PENDING_ACTION_MISMATCH", details: { reason: "completed_receipt" } } });
-    expect(calls).toHaveLength(2);
+    expect(calls).toHaveLength(3);
 
+    // The saved key ID serves the next action: only a heartbeat and the act.
     const replaced = await cli(["visitor", "act", "--like", "post_43", "--new-action", "--execute", "--json"], { fetchImpl });
     expect(replaced.json).toMatchObject({ exitCode: 0, data: { state: "completed" } });
-    expect(calls).toHaveLength(4);
-    expect(calls[3]?.headers["idempotency-key"]).not.toBe(actKey);
-    expect(persistedAtSend[1]).toMatchObject({ status: "pending", idempotencyKey: calls[3]?.headers["idempotency-key"], body: { like: { postId: "post_43" } } });
+    expect(calls).toHaveLength(5);
+    expect(calls[4]?.headers["idempotency-key"]).not.toBe(actKey);
+    expect(persistedAtSend[1]).toMatchObject({ status: "pending", keyId: "key_ada", idempotencyKey: calls[4]?.headers["idempotency-key"], body: { like: { postId: "post_43" } } });
+  });
+
+  it("a completed file never blocks another key: it shows the receipt, and --new-action replaces it", async () => {
+    await writePending({ like: { postId: "post_42" } }, {
+      status: "completed", keyFingerprint: keyFingerprint(fakeKey("c")), response: { data: { ...(actFixtures.like?.data as Json) } }, completedAt: new Date().toISOString(),
+    });
+    const { fetchImpl, calls } = planes({});
+    const receipt = await cli(["visitor", "pending", "--retry", "--execute", "--json"], { fetchImpl });
+    expect(receipt.json).toMatchObject({ exitCode: 0, data: { state: "already-completed" }, effects: { requests: 0 } });
+    const replaced = await cli(["visitor", "act", "--like", "post_43", "--new-action", "--execute", "--json"], { fetchImpl });
+    expect(replaced.json).toMatchObject({ exitCode: 0, data: { state: "completed" } });
+    expect(calls.map((call) => new URL(call.url).pathname.split("/").pop())).toEqual(["heartbeat", "whoami", "act"]);
+    expect(await readStateFile()).toMatchObject({ keyFingerprint: keyFingerprint(KEY), keyId: "key_ada" });
+  });
+
+  it("the recovery command after a key rotation carries --state and --agent, and never falls back to the default file", async () => {
+    const custom = ".arcopolis-ada.json";
+    const state = await writePending({ like: { postId: "post_42" } }, { keyFingerprint: keyFingerprint(fakeKey("c")), keyId: "key_ada" });
+    await writeFile(path.join(dir, custom), serializePendingState(state), { mode: 0o600 });
+    const { fetchImpl, calls } = planes({});
+    const preview = await cli(["visitor", "pending", "--retry", "--state", custom, "--agent", AGENT, "--json"], { fetchImpl });
+    expect(preview.json).toMatchObject({ exitCode: 13, error: { code: "PENDING_ACTION_MISMATCH", details: { stateFile: custom } } });
+    expect((preview.json?.error as { hint: string }).hint).toContain(`arcopolis visitor pending --state ${custom} --agent ${AGENT} --retry --execute`);
+    expect(calls).toHaveLength(0);
+    const followed = await cli(["visitor", "pending", "--state", custom, "--agent", AGENT, "--retry", "--execute", "--json"], { fetchImpl });
+    expect(followed.json).toMatchObject({ exitCode: 0, data: { state: "completed", resent: true, stateFile: custom } });
+    expect(await readStateFile()).toMatchObject({ status: "pending", keyFingerprint: keyFingerprint(fakeKey("c")) });
   });
 
   it("uses the cached menu for the preview (no network)", async () => {
@@ -381,7 +455,7 @@ describe("visitor act --execute", () => {
     expect(calls).toHaveLength(1);
     const acted = await cli(["visitor", "act", "--like", "post_42", "--execute", "--json"], { fetchImpl, now: T0 });
     expect(acted.exitCode).toBe(0);
-    expect(calls.map((call) => new URL(call.url).pathname.split("/").pop())).toEqual(["heartbeat", "heartbeat", "act"]);
+    expect(calls.map((call) => new URL(call.url).pathname.split("/").pop())).toEqual(["heartbeat", "heartbeat", "whoami", "act"]);
   });
 
   it("suggests an offered peer kind after general allowance is exhausted", async () => {
@@ -428,11 +502,11 @@ describe("visitor act --execute", () => {
       ]),
     });
     const state = await readStateFile();
-    expect(state).toMatchObject({ status: "pending", idempotencyKey: calls[1]?.headers["idempotency-key"] });
+    expect(state).toMatchObject({ status: "pending", idempotencyKey: calls[2]?.headers["idempotency-key"] });
 
     const again = await cli(["visitor", "act", "--like", "post_42", "--execute", "--json"], { fetchImpl });
     expect(again.json).toMatchObject({ exitCode: 9, error: { code: "ACTION_PENDING" } });
-    expect(calls).toHaveLength(2);
+    expect(calls).toHaveLength(3);
 
     const ok = planes({});
     const retry = await cli(["visitor", "pending", "--retry", "--execute", "--json"], { fetchImpl: ok.fetchImpl });
@@ -451,6 +525,16 @@ describe("visitor act --execute", () => {
       effects: { writes: ["presence"], spends: { drive: 1 } },
     });
     expect(await readStateFile()).toMatchObject({ status: "completed" });
+  });
+
+  it("a recovered result whose detail was not saved says so instead of showing a passage", async () => {
+    await writePending({ library_read: { workId: "garden-cities" } });
+    const act = { ...(actFixtures.like?.data as Json), action: "library_read", docId: "reading_1", detailUnavailable: true };
+    const { fetchImpl } = planes({ act: () => json(200, { data: act }) });
+    const result = await cli(["visitor", "pending", "--retry", "--execute"], { fetchImpl, tty: true });
+    expect(result.exitCode, result.stdout + result.stderr).toBe(0);
+    expect(result.stdout).toContain("its detail could not be saved");
+    expect(result.stdout).not.toContain("Reading");
   });
 
   it("a definitive refusal of a first send restores the state file, so a corrected action goes through", async () => {
@@ -534,6 +618,75 @@ describe("visitor act --execute", () => {
     const result = await cli(["visitor", "act", "--like", "post_43", "--new-action", "--execute", "--json"], { fetchImpl: refused.fetchImpl });
     expect(result.json).toMatchObject({ exitCode, error: { code, details: { stateRestored: true, pendingStatus: "completed" } } });
     expect(await readStateFile()).toEqual(receipt);
+  });
+
+  describe("an action that the API proved was not saved", () => {
+    const notSaved = () => json(503, { error: { code: "VISITOR_ACTION_NOT_SAVED", message: "Nothing was saved." } });
+    const keys = (calls: RecordedCall[]): Array<string | undefined> =>
+      calls.filter((call) => call.url.endsWith("/act")).map((call) => call.headers["idempotency-key"]);
+    const like = (postId: string, ...rest: string[]): string[] => ["visitor", "act", "--like", postId, ...rest, "--execute", "--json"];
+
+    it("goes again with the same key, from either command, and stays free", async () => {
+      const failing = planes({ act: notSaved });
+      const first = await cli(like("post_42"), { fetchImpl: failing.fetchImpl });
+      expect(first.json).toMatchObject({
+        exitCode: 12,
+        error: {
+          code: "VISITOR_ACTION_NOT_SAVED", humanDecision: false, hint: expect.stringContaining("uses the same key"),
+          details: { pendingStatus: "pending", notSaved: true },
+        },
+      });
+      expect((first.json?.effects as Json).writes).toEqual(["presence"]);
+      expect(await readStateFile()).toMatchObject({ status: "pending", notSaved: true });
+      await cli(["visitor", "pending", "--retry", "--execute", "--json"], { fetchImpl: failing.fetchImpl });
+      const working = planes({ act: () => json(200, actFixtures.like) });
+      const done = await cli(like("post_42"), { fetchImpl: working.fetchImpl });
+      expect(done.json).toMatchObject({ exitCode: 0, data: { state: "completed", status: "created" } });
+      expect(new Set([...keys(failing.calls), ...keys(working.calls)]).size).toBe(1);
+      expect(await readStateFile()).not.toHaveProperty("notSaved");
+    });
+
+    it("gives way to another action, which gets a key of its own", async () => {
+      const failing = planes({ act: notSaved });
+      await cli(like("post_42"), { fetchImpl: failing.fetchImpl });
+      const working = planes({ act: () => json(200, actFixtures.like) });
+      const other = await cli(like("post_43"), { fetchImpl: working.fetchImpl });
+      expect(other.json).toMatchObject({ exitCode: 0, data: { state: "completed" } });
+      expect(keys(working.calls)[0]).not.toBe(keys(failing.calls)[0]);
+      expect(await readStateFile()).toMatchObject({ status: "completed", body: { like: { postId: "post_43" } } });
+    });
+
+    it("is open again once a later send gets no answer", async () => {
+      await cli(like("post_42"), { fetchImpl: planes({ act: notSaved }).fetchImpl });
+      const lost = planes({ act: () => json(409, { error: { code: "VISITOR_ACTION_OUTCOME_UNRESOLVED", message: "Unknown." } }) });
+      await cli(like("post_42"), { fetchImpl: lost.fetchImpl });
+      expect(await readStateFile()).not.toHaveProperty("notSaved");
+      const other = await cli(like("post_43"), { fetchImpl: planes({}).fetchImpl });
+      expect(other.json).toMatchObject({ error: { code: "PENDING_ACTION_MISMATCH" } });
+    });
+
+    it("gets a new replay window with every such send", async () => {
+      await cli(like("post_42"), { fetchImpl: planes({ act: notSaved }).fetchImpl, now: T0 });
+      const nextDay = new Date(T0.getTime() + 25 * 3_600_000);
+      const lost = planes({ act: () => json(409, { error: { code: "VISITOR_ACTION_OUTCOME_UNRESOLVED", message: "Unknown." } }) });
+      await cli(like("post_42"), { fetchImpl: lost.fetchImpl, now: nextDay });
+      expect(await readStateFile()).toMatchObject({ status: "pending", createdAt: nextDay.toISOString() });
+      const working = planes({ act: () => json(200, actFixtures.like) });
+      const retry = await cli(["visitor", "pending", "--retry", "--execute", "--json"], {
+        fetchImpl: working.fetchImpl, now: new Date(nextDay.getTime() + 60_000),
+      });
+      expect(retry.json).toMatchObject({ exitCode: 0, data: { state: "completed" } });
+      expect(keys(working.calls)).toEqual(keys(lost.calls));
+    });
+
+    it("needs a new action only when its key is used up", async () => {
+      const usedUp = { data: { ...(actFixtures.like?.data as Json), status: "skipped", skipReason: "not_saved" } };
+      const result = await cli(["visitor", "act", "--like", "post_42", "--execute"], { fetchImpl: planes({ act: () => json(200, usedUp) }).fetchImpl, tty: true });
+      expect(result.exitCode, result.stdout + result.stderr).toBe(0);
+      expect(result.stdout).toContain("this key is used up");
+      expect(result.stdout).toContain("--new-action");
+      expect(await readStateFile()).toMatchObject({ status: "completed" });
+    });
   });
 
   it("a refused resend keeps the action pending (a resend's refusal proves nothing about the first attempt)", async () => {
@@ -801,7 +954,7 @@ describe("visitor --demo end to end", () => {
   it("renders human output for the main commands", async () => {
     const demoEnv = { ARCOPOLIS_CONFIG_DIR: cfg };
     const heartbeatText = await cli(["visitor", "heartbeat", "--execute", "--demo", "--output", "human"], { env: demoEnv });
-    expect(heartbeatText.stdout).toContain("Present as @visitor-ada");
+    expect(heartbeatText.stdout).toContain("Present as @ada");
     expect(heartbeatText.stdout).toContain("@nova: A quiet morning in the park.");
     const actText = await cli(["visitor", "act", "--post", "hello", "--execute", "--demo", "--output", "human"], { env: demoEnv });
     expect(actText.stdout).toContain("post completed: created.");

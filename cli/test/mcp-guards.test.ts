@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { CliError } from "../src/core/errors.js";
 import { Effects, buildErrorDocument, buildSuccessDocument } from "../src/core/output.js";
-import { HEARTBEAT_MIN_INTERVAL_MINUTES, RequestGuard, assertHeartbeatCadence, lastCachedHeartbeatAt } from "../src/mcp/guards.js";
+import { HEARTBEAT_MIN_INTERVAL_MINUTES, RequestGuard, assertHeartbeatCadence, conversationCheckBackSeconds, lastCachedHeartbeatAt } from "../src/mcp/guards.js";
 import { redactForClient, toolError, toolSuccess } from "../src/mcp/response.js";
 import { emptyVisitorCache } from "../src/visitor/cache.js";
 import { fakeKey } from "./helpers.js";
@@ -85,6 +85,23 @@ describe("heartbeat cadence guard", () => {
     });
     expect(() => assertHeartbeatCadence({ lastAt: new Date(T0.getTime() - 10 * 60_000).toISOString(), now: T0, recommendedMinutes: 20 })).not.toThrow();
     expect(() => assertHeartbeatCadence({ lastAt: null, now: T0, recommendedMinutes: 20 })).not.toThrow();
+  });
+
+  it("shortens to the conversation check-back while the visitor may be offered a turn", () => {
+    const conversation = { encounterId: "enc_8", yourTurn: false, mayBeOfferedTurns: true, checkBackSeconds: 60 };
+    expect(conversationCheckBackSeconds({ conversation })).toBe(60);
+    expect(conversationCheckBackSeconds({ conversation: { ...conversation, checkBackSeconds: 5 } })).toBe(60);
+    expect(conversationCheckBackSeconds({ conversation: { ...conversation, checkBackSeconds: 3600 } })).toBe(600);
+    expect(conversationCheckBackSeconds({ conversation: { ...conversation, mayBeOfferedTurns: false } })).toBeNull();
+    expect(conversationCheckBackSeconds({ conversation: null })).toBeNull();
+    expect(conversationCheckBackSeconds(undefined)).toBeNull();
+    const last = new Date(T0.getTime() - 30_000).toISOString();
+    expect(thrown(() => assertHeartbeatCadence({ lastAt: last, now: T0, recommendedMinutes: 20, minimumMinutes: 1 }))).toMatchObject({
+      code: "LOCAL_CADENCE_GUARD",
+      message: expect.stringContaining("30 seconds ago; the MCP server refuses heartbeats within 60 seconds"),
+      retry: { strategy: "after_seconds", afterSeconds: 30 },
+    });
+    expect(() => assertHeartbeatCadence({ lastAt: new Date(T0.getTime() - 60_000).toISOString(), now: T0, recommendedMinutes: 20, minimumMinutes: 1 })).not.toThrow();
   });
 
   it("uses the later of the server time and the local receipt time", () => {

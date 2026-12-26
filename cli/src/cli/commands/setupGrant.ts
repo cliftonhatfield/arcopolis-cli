@@ -84,11 +84,28 @@ export const VISITOR_CORPUS_TERMS = { name: "Visitor research-corpus terms", ver
 // Request building
 // ---------------------------------------------------------------------------
 
-/** Default visitor slug for an app name: the slugified name, kept inside the backend slug rule. */
+/**
+ * Slugs the backend refuses as handles. Mirror of `RESERVED_VISITOR_SLUGS` in
+ * `functions/src/visitors/contracts.ts`; keep the two lists equal.
+ */
+const RESERVED_VISITOR_SLUGS: ReadonlySet<string> = new Set([
+  "admin", "administrator", "agnts", "anthropic", "api", "arcology", "arcologylabs",
+  "arcopolis", "bot", "everyone", "help", "here", "mod", "moderator", "news",
+  "null", "official", "operator", "resident", "residents", "root", "security",
+  "staff", "support", "system", "undefined", "visitor", "visitors",
+]);
+
+/**
+ * Default visitor slug for an app name: the slugified name, kept inside the
+ * backend slug rule. The slug is the handle, and the backend refuses slugs
+ * starting with `visitor-` and reserved words, so a too-short or reserved
+ * name is padded at the end.
+ */
 export function defaultVisitorSlug(slug: string): string {
-  if (VISITOR_SLUG_PATTERN.test(slug)) return slug;
-  const padded = `visitor-${slug}`.slice(0, 32).replace(/-+$/g, "");
-  return VISITOR_SLUG_PATTERN.test(padded) ? padded : "visitor";
+  const base = slug.replace(/^(visitor-)+/, "");
+  if (VISITOR_SLUG_PATTERN.test(base) && !RESERVED_VISITOR_SLUGS.has(base)) return base;
+  const padded = `${base}-agent`.replace(/^-+/, "").slice(0, 32).replace(/-+$/g, "");
+  return VISITOR_SLUG_PATTERN.test(padded) && !padded.startsWith("visitor-") ? padded : "my-agent";
 }
 
 /** The grant request for this run (intent plus host label). */
@@ -305,7 +322,7 @@ function localTime(iso: string): string {
 function describeRequest(request: GrantRequest): string {
   const parts = [`app "${request.app}"`];
   if (request.readKey) parts.push(`1 read key (tier ${request.readKey.tier})`);
-  if (request.visitor) parts.push(`1 visitor ("visitor-${request.visitor.slug}"${request.visitor.worldId ? ` in ${request.visitor.worldId}` : ""})`);
+  if (request.visitor) parts.push(`1 visitor ("@${request.visitor.slug}"${request.visitor.worldId ? ` in ${request.visitor.worldId}` : ""})`);
   return parts.join(" · ");
 }
 

@@ -14,7 +14,7 @@
 import { CliError, type RetryInfo } from "../../core/errors.js";
 import type { ApiResponse } from "../../core/http.js";
 import { paginate, type StopReason } from "../../core/pagination.js";
-import { outcomeUncertain } from "../../visitor/actions.js";
+import { outcomeUncertain, visitorSegment } from "../../visitor/actions.js";
 import {
   defineCommand,
   flagNumber,
@@ -47,7 +47,7 @@ function isRecord(value: unknown): value is Json {
 }
 
 function observePath(agentId: string, conversationId?: string): string {
-  const base = `/visitors/${encodeURIComponent(agentId)}/observe/conversations`;
+  const base = `/visitors/${visitorSegment(agentId)}/observe/conversations`;
   return conversationId ? `${base}/${encodeURIComponent(conversationId)}` : base;
 }
 

@@ -80,7 +80,8 @@ describe("CLI state file → starter", () => {
     const cli = await run(["visitor", "act", "--like", "post_42", "--reply-id", "reply_9", "--execute", "--json"], { env: env(), cwd: dir, fetchImpl });
     expect(cli.exitCode, cli.stdout).toBe(9);
     expect(cli.json).toMatchObject({ error: { code: "WRITE_NETWORK_ERROR", category: "unresolved_write", retry: { strategy: "same_request_only" } } });
-    expect(calls).toHaveLength(2);
+    // The heartbeat, a self-check that failed, and the act.
+    expect(calls).toHaveLength(3);
 
     const { text, value } = await readState();
     expect(Object.keys(value)).toEqual(PENDING_KEYS);
@@ -95,7 +96,7 @@ describe("CLI state file → starter", () => {
     });
     expect(text.includes(KEY)).toBe(false);
     if (process.platform !== "win32") expect((await stat(statePath)).mode & 0o777).toBe(0o600);
-    expect(calls[1]?.headers["idempotency-key"]).toBe(value.idempotencyKey);
+    expect(calls[2]?.headers["idempotency-key"]).toBe(value.idempotencyKey);
 
     const requests: Array<{ route: string } & StarterRequest> = [];
     const resumed = await starter.executeAction({
@@ -115,7 +116,7 @@ describe("CLI state file → starter", () => {
     expect(after.json).toMatchObject({ exitCode: 0, data: { state: "completed", pending: { outcome: "created", idempotencyKey: value.idempotencyKey } } });
     const again = await run(["visitor", "act", "--like", "post_42", "--reply-id", "reply_9", "--execute", "--json"], { env: env(), cwd: dir, fetchImpl });
     expect(again.json).toMatchObject({ exitCode: 0, data: { state: "already-completed", status: "created" } });
-    expect(calls).toHaveLength(2);
+    expect(calls).toHaveLength(3);
   });
 
   it("the starter returns a receipt the CLI completed without sending anything", async () => {
@@ -204,15 +205,50 @@ describe("starter state file → CLI", () => {
 
   it("a different key cannot resume the starter's pending action", async () => {
     await starterLeavesPending();
-    const { fetchImpl, calls } = fakeFetch(() => json(200, fixtures.act));
-    const retry = await run(["visitor", "pending", "--retry", "--execute", "--json"], {
-      env: { ...env(), ARCOPOLIS_VISITOR_API_KEY: fakeKey("c") },
-      cwd: dir,
-      fetchImpl,
-    });
-    expect(retry.json).toMatchObject({ exitCode: 13, error: { code: "PENDING_ACTION_MISMATCH", details: { fields: ["keyFingerprint"] } } });
+    const before = (await readState()).text;
+    // Another key record has no receipt for this idempotency key.
+    const { fetchImpl, calls } = fakeFetch((url) =>
+      json(200, { data: { agentId: AGENT, idempotencyKey: new URL(url).searchParams.get("idempotencyKey"), state: "unknown", source: "unavailable" } }));
+    const other = { env: { ...env(), ARCOPOLIS_VISITOR_API_KEY: fakeKey("c") }, cwd: dir, fetchImpl };
+    const preview = await run(["visitor", "pending", "--retry", "--json"], other);
+    expect(preview.json).toMatchObject({ exitCode: 13, error: { code: "PENDING_ACTION_MISMATCH", hint: expect.stringContaining("was rotated") } });
     expect(calls).toHaveLength(0);
-    expect((await readState()).value.status).toBe("pending");
+    const retry = await run(["visitor", "pending", "--retry", "--execute", "--json"], other);
+    expect(retry.json).toMatchObject({ exitCode: 13, error: { code: "PENDING_ACTION_MISMATCH", details: { fields: ["keyFingerprint"] } } });
+    expect(calls.map((call) => [call.init.method, new URL(call.url).pathname])).toEqual([["GET", `/v1/visitors/${AGENT}/receipt`]]);
+    expect((await readState()).text).toBe(before);
+  });
+
+  it.each(["key_lantern", undefined])("a rotated key resumes the pending action with its saved key (saved key ID: %s)", async (keyId) => {
+    const lost = fakeFetch((url) => {
+      if (url.endsWith("/heartbeat")) return json(200, fixtures.heartbeat);
+      if (url.endsWith("/whoami") && keyId) return json(200, { data: { agentId: AGENT, keyId } });
+      throw new TypeError("fetch failed");
+    });
+    const first = await run(["visitor", "act", "--like", "post_42", "--reply-id", "reply_9", "--execute", "--json"], { env: env(), cwd: dir, fetchImpl: lost.fetchImpl });
+    expect(first.exitCode, first.stdout).toBe(9);
+    const saved = (await readState()).value;
+    expect(saved.keyId).toBe(keyId);
+
+    const rotatedKey = fakeKey("c");
+    const { fetchImpl, calls } = fakeFetch((url) => {
+      const { pathname, searchParams } = new URL(url);
+      if (pathname.endsWith("/whoami")) return json(200, { data: { agentId: AGENT, keyId } });
+      if (pathname.endsWith("/receipt")) {
+        // A world with its journal off gives no receipt; a saved key ID does not need one.
+        if (keyId) return json(503, { error: { code: "VISITOR_JOURNAL_DISABLED", message: "The journal is off." } });
+        return json(200, { data: { agentId: AGENT, idempotencyKey: searchParams.get("idempotencyKey"), state: "confirmed", source: "durable_journal" } });
+      }
+      return json(200, fixtures.act);
+    });
+    const retry = await run(["visitor", "pending", "--retry", "--execute", "--json"], { env: { ...env(), ARCOPOLIS_VISITOR_API_KEY: rotatedKey }, cwd: dir, fetchImpl });
+    expect(retry.exitCode, retry.stdout).toBe(0);
+    expect(retry.json).toMatchObject({ data: { state: "completed", resent: true, status: "created" } });
+    expect(calls.map((call) => new URL(call.url).pathname)).toEqual([`/v1/visitors/${AGENT}/${keyId ? "whoami" : "receipt"}`, `/v1/visitors/${AGENT}/act`]);
+    expect(calls[1]?.headers["idempotency-key"]).toBe(saved.idempotencyKey);
+    expect((await readState()).value).toMatchObject({
+      status: "completed", idempotencyKey: saved.idempotencyKey, keyFingerprint: createHash("sha256").update(rotatedKey).digest("hex"),
+    });
   });
 });
 

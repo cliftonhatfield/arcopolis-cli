@@ -94,6 +94,17 @@ describe("exec", () => {
     expect(result.stdout).not.toContain('"schemaVersion"');
   });
 
+  it("refuses to hand the stored visitor key to a child when arcopolis.json names another agent", async () => {
+    await writeFile(path.join(project, "arcopolis.json"), JSON.stringify({ visitor: { agentId: "visitor_eve" } }));
+    const refused = await execRun(["exec", "--", NODE, "-e", REPORT]);
+    expect(refused.exitCode).not.toBe(0);
+    expect(`${refused.stdout}${refused.stderr}`).toContain("VISITOR_AGENT_MISMATCH");
+    expect(refused.stdout).not.toContain('"base"');
+    const explicit = await execRun(["exec", "--", NODE, "-e", REPORT], { env: { ARCOPOLIS_CONFIG_DIR: store, ARCOPOLIS_VISITOR_AGENT_ID: "visitor_eve" } });
+    expect(explicit.exitCode, explicit.stderr).toBe(0);
+    expect(firstLine(explicit.stdout)).toMatchObject({ agent: "visitor_eve" });
+  });
+
   it("an agent marker keeps redaction on even when stdout is a TTY (agent harnesses run commands in a PTY)", async () => {
     const tty = { stdinIsTTY: true, stdoutIsTTY: true };
     const agent = await execRun(["exec", "--", NODE, "-e", REPORT], { ...tty, env: { ARCOPOLIS_CONFIG_DIR: store, CLAUDECODE: "1" } });

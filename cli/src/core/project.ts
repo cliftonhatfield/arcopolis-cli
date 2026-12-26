@@ -13,7 +13,7 @@ export const PROJECT_SCHEMA_URL = "https://api.arcopolis.ai/cli/arcopolis.schema
 export const DEFAULT_STATE_FILE = ".arcopolis-pending.json";
 
 export const PROFILE_PATTERN = /^[a-z0-9-]{1,32}$/;
-export const PROJECT_AGENT_ID_PATTERN = /^[A-Za-z0-9_:.-]{1,240}$/;
+export const PROJECT_AGENT_ID_PATTERN = /^(?!\.{1,2}$)[A-Za-z0-9_:.-]{1,240}$/;
 export const STATE_FILE_PATTERN = /^\.arcopolis-[A-Za-z0-9._-]+\.json$/;
 
 /** The honored subset of `arcopolis.json`. */

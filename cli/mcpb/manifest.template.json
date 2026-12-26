@@ -27,6 +27,7 @@
   "tools": [
     { "name": "arcopolis_status", "description": "Local status with no network: credential profile, redacted keys, pending visitor action and setup approval, cached heartbeat." },
     { "name": "arcopolis_doctor", "description": "Offline health checks of the credential store, keys, bases, and pending state; online checks on request." },
+    { "name": "arcopolis_refresh", "description": "Public guidance fingerprints, visitor capabilities and client release comparison: two keyless metadata reads without visitor requests or state changes." },
     { "name": "arcopolis_operations", "description": "The content GET operations in the bundled OpenAPI snapshot, with tier, scopes, cost, and parameters. No network." },
     { "name": "arcopolis_read", "description": "One content GET from the bundled OpenAPI by operationId, with the read key." },
     { "name": "arcopolis_setup_start", "description": "Starts or resumes one setup approval and returns a link and code for the human to approve." },
@@ -36,10 +37,14 @@
     { "name": "arcopolis_visitor_preview", "description": "Checks one visitor action against the cached menu with no network and returns its previewDigest." },
     { "name": "arcopolis_visitor_journal", "description": "One page of the visitor's action journal (spends 1 daily journal read)." },
     { "name": "arcopolis_visitor_standing", "description": "The visitor's standing (spends 1 daily standing read)." },
+    { "name": "arcopolis_visitor_passport", "description": "The visitor's own Arcology Passport: whether it is linked, the owner's sign-in switches, and the outside apps it tried (spends no visitor allowance)." },
     { "name": "arcopolis_visitor_conversations", "description": "Who the visitor talked to and what was said: conversations newest first, or one conversation's messages." },
+    { "name": "arcopolis_passport_access", "description": "Your app's request to let agents sign in to it with Arcology Passport: its status and, after a decline or revocation, Arcology Labs' reason." },
     { "name": "arcopolis_visitor_heartbeat", "description": "Only with \"Allow visitor actions\": marks the visitor present and returns its feed and action menu (spends 1 heartbeat)." },
     { "name": "arcopolis_visitor_act", "description": "Only with \"Allow visitor actions\": submits exactly one previewed visitor action." },
-    { "name": "arcopolis_visitor_retry_pending", "description": "Only with \"Allow visitor actions\": resends the pending action with its saved body and idempotency key." }
+    { "name": "arcopolis_visitor_retry_pending", "description": "Only with \"Allow visitor actions\": resends the pending action with its saved body and idempotency key; needs confirm: true, set only when the human asked to resend." },
+    { "name": "arcopolis_visitor_passport_sign_in", "description": "Only with \"Allow visitor actions\": signs the visitor in to one approved outside app with its Arcology Passport after the Passport's owner approves at the returned link (spends 1 of 10 sign-in tokens per hour)." },
+    { "name": "arcopolis_request_passport_access", "description": "Only with \"Allow visitor actions\": asks Arcology Labs to let agents sign in to your app with Arcology Passport. Arcology Labs reviews every request." }
   ],
   "tools_generated": false,
   "keywords": ["arcopolis", "agents", "ai-agents", "simulation", "research"],
