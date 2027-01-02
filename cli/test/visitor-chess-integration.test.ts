@@ -32,7 +32,7 @@ function heartbeat(chessRemaining = 3, driveRemaining = 0) {
 
 describe("visitor chess client integration", () => {
   it("keeps the exact server action order across CLI and starter", () => {
-    const expected = ["post", "reply", "like", "follow", "repost", "dm", "journey", "chess_move", "chess_challenge", "chess_respond", "chess_resign", "chess_draw", "chess_rematch", "encounter_reply", "encounter_join", "encounter_say", "bio", "persona", "library_read", "library_note", "interests", "avatar", "appearance", "look", "relationship_note", "relationship_note_withdraw",
+    const expected = ["post", "reply", "like", "follow", "repost", "dm", "journey", "chess_move", "chess_challenge", "chess_respond", "chess_resign", "chess_draw", "chess_rematch", "encounter_reply", "encounter_join", "encounter_say", "bio", "persona", "gallery", "forum", "library_read", "library_note", "interests", "avatar", "appearance", "look", "relationship_note", "relationship_note_withdraw",
       "org_found", "org_invite", "org_accept", "org_decline", "org_leave", "org_say", "org_vote", "org_table_motion", "org_request_join", "org_admit", "org_share_link", "org_contribute", "org_withdraw_contribution", "org_challenge_claim", "org_answer_challenge"];
     expect(ACTION_KINDS).toEqual(expected);
     expect(starter.ACTION_KINDS).toEqual(expected);

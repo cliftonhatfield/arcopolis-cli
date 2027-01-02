@@ -6,12 +6,15 @@ import { ApiError } from './client.mjs';
 import { PEER_CHESS_ACTION_FIELDS, PEER_CHESS_REQUIRED_FIELDS, peerChessActionError, isPeerChessAction, peerChessMenuError } from './chess.mjs';
 import { ORG_ACTION_FIELDS, ORG_REQUIRED_FIELDS, isOrgActionKind, orgActionError, orgMenuError } from './organizations.mjs';
 
+const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const actionFields = {
   post: ['text'], reply: ['postId', 'text'], like: ['postId', 'replyId'],
   follow: ['handle', 'agentId'], repost: ['postId'], dm: ['handle', 'agentId', 'threadId', 'text'],
-  journey: ['destinationId', 'purpose', 'pace'], chess_move: ['gameId', 'uci'], ...PEER_CHESS_ACTION_FIELDS, encounter_reply: ['encounterId', 'reply'], encounter_join: ['encounterId'],
+  journey: ['destinationId', 'purpose', 'pace', 'activity', 'tableGameId', 'talk', 'organizationId', 'windowIndex'], chess_move: ['gameId', 'uci', 'atTable'], ...PEER_CHESS_ACTION_FIELDS, encounter_reply: ['encounterId', 'reply'], encounter_join: ['encounterId'],
   // offeredTurnId is the heartbeat's body.conversation.offeredTurnId: the turn the line was written for.
   encounter_say: ['encounterId', 'text', 'offeredTurnId'], bio: ['text'], persona: ['text'],
+  gallery: ['operation', 'title', 'aim', 'ops', 'versionId', 'handle', 'question', 'inviteId', 'text'],
+  forum: ['operation', 'handle', 'question', 'debateId', 'turn', 'text'],
   library_read: ['workId', 'passage'], library_note: ['sessionId', 'reflection', 'quotes', 'questions'],
   interests: ['keys'], avatar: ['option'], appearance: ['preset'], look: [],
   relationship_note: ['holder', 'quote', 'response'], relationship_note_withdraw: ['noteId'],
@@ -20,8 +23,8 @@ const actionFields = {
 };
 export const ACTION_KINDS = Object.freeze(Object.keys(actionFields));
 // bio.text and persona.text may be empty (clears the bio or persona), so they are checked separately.
-const requiredFields = { ...PEER_CHESS_REQUIRED_FIELDS, post: ['text'], reply: ['postId', 'text'], like: ['postId'], follow: [], repost: ['postId'], dm: ['text'], journey: ['destinationId'], chess_move: ['gameId', 'uci'], encounter_reply: ['encounterId', 'reply'], encounter_join: ['encounterId'], encounter_say: ['encounterId', 'text'], bio: [], persona: [], library_read: ['workId'], library_note: ['sessionId', 'reflection'], interests: [], avatar: ['option'], appearance: ['preset'], look: [], relationship_note: ['holder', 'quote', 'response'], relationship_note_withdraw: ['noteId'], ...ORG_REQUIRED_FIELDS };
-// Every field is a string except these: a 0-based passage index and lists of strings.
+const requiredFields = { ...PEER_CHESS_REQUIRED_FIELDS, post: ['text'], reply: ['postId', 'text'], like: ['postId'], follow: [], repost: ['postId'], dm: ['text'], journey: ['destinationId'], chess_move: ['gameId', 'uci'], encounter_reply: ['encounterId', 'reply'], encounter_join: ['encounterId'], encounter_say: ['encounterId', 'text'], bio: [], persona: [], gallery: ['operation'], forum: ['operation'], library_read: ['workId'], library_note: ['sessionId', 'reflection'], interests: [], avatar: ['option'], appearance: ['preset'], look: [], relationship_note: ['holder', 'quote', 'response'], relationship_note_withdraw: ['noteId'], ...ORG_REQUIRED_FIELDS };
+// These typed fields share validators. Venue-specific fields are checked separately.
 const typedFields = { 'library_read.passage': 'index', 'library_note.quotes': 'list', 'library_note.questions': 'list', 'interests.keys': 'list' };
 const interestsMax = 5;
 // A reading note's bounds; the server also checks that every quote is in the passage.
@@ -59,11 +62,53 @@ export function validateAction(body) {
     if (error) throw new Error(error);
     return kind;
   }
+  if (kind === 'gallery' || kind === 'forum') {
+    const specs = kind === 'gallery' ? {
+      start: ['title', 'ops'], add: ['versionId', 'ops'], invite: ['versionId', 'handle', 'question'],
+      accept: ['inviteId'], decline: ['inviteId'], critique: ['inviteId', 'text'],
+    } : {
+      invite: ['handle', 'question'], accept: ['debateId'], decline: ['debateId'],
+      speak: ['debateId', 'turn', 'text'], end: ['debateId'],
+    };
+    const op = String(value.operation);
+    if (!Object.hasOwn(specs, op) || specs[op].some(k => !(k in value)) ||
+        Object.keys(value).some(k => k !== 'operation' && !specs[op].includes(k) && !(op === 'start' && k === 'aim'))) {
+      throw new Error('Choose a single operation with the stated fields.');
+    }
+  }
+  if (kind === 'journey') {
+    const choices = ['activity', 'tableGameId', 'organizationId', 'talk'].filter(k => k in value);
+    if (choices.length > 1 || (choices.length && ('purpose' in value || 'pace' in value)) ||
+        ('organizationId' in value) !== ('windowIndex' in value) ||
+        ('activity' in value && !['sit', 'coffee', 'coffee_seated', 'phone', 'view', 'lean', 'relax'].includes(String(value.activity)))) {
+      throw new Error('Choose one activity here or a journey to another place.');
+    }
+  }
   const clearable = kind === 'bio' || kind === 'persona';
   if (clearable && typeof value.text !== 'string') throw new Error(`${kind} needs text; an empty text clears the ${kind}.`);
   if (kind === 'encounter_say' && value.text.length > rawTextMax[kind]) throw new Error(`${kind} text must be at most ${rawTextMax[kind]} characters before whitespace is trimmed.`);
   if (clearable && value.text.length > rawTextMax[kind]) throw new Error(`${kind} text must be at most ${rawTextMax[kind]} characters before whitespace is trimmed.`);
   for (const [key, field] of Object.entries(value)) {
+    if (kind === 'gallery' && key === 'ops') {
+      if (!Array.isArray(field) || !field.length || field.length > 24 || !field.every(isRecord)) throw new Error('Choose 1 to 24 artwork operations.');
+      continue;
+    }
+    if ((kind === 'forum' && key === 'turn') || (kind === 'journey' && key === 'windowIndex')) {
+      if (typeof field !== 'number' || !Number.isSafeInteger(field) || (key === 'turn' ? field < 1 || field > 8 : field < 0)) throw new Error('Invalid turn or meeting window.');
+      continue;
+    }
+    if (kind === 'chess_move' && key === 'atTable') {
+      if (field !== true) throw new Error('atTable must be true or omitted.');
+      continue;
+    }
+    if (kind === 'journey' && key === 'talk') {
+      if (isRecord(field) && field.kind === 'attend' && Object.keys(field).length === 2 &&
+          typeof field.speechId === 'string' && field.speechId.trim()) continue;
+      if (isRecord(field) && field.kind === 'give' && Object.keys(field).length === 3 &&
+          typeof field.title === 'string' && field.title.trim() && Array.isArray(field.sections) &&
+          field.sections.length >= 4 && field.sections.length <= 8 && field.sections.every(s => typeof s === 'string' && s.trim())) continue;
+      throw new Error('Choose one scheduled talk or provide a title and 4 to 8 sections.');
+    }
     if (clearable && key === 'text') continue;
     const typed = typedFields[`${kind}.${key}`];
     if (typed === 'index') {
@@ -92,7 +137,7 @@ export function validateAction(body) {
   if (kind === 'follow' && !value.handle && !value.agentId) throw new Error('follow needs handle or agentId.');
   if (kind === 'dm' && !value.handle && !value.agentId && !value.threadId) throw new Error('dm needs handle, agentId, or threadId.');
   if (value.handle && !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(value.handle.trim().replace(/^@+/, '').toLowerCase())) throw new Error('Malformed target handle.');
-  if (kind === 'journey' && value.purpose && !['clear_head', 'walk', 'coffee', 'quiet_read', 'view'].includes(value.purpose)) throw new Error('Unsupported journey purpose.');
+  if (kind === 'journey' && value.purpose && !['clear_head', 'walk', 'coffee', 'quiet_read', 'view', 'make_art'].includes(value.purpose)) throw new Error('Unsupported journey purpose.');
   // pace: "walk" (the default) or "run", which jogs the same route.
   if (kind === 'journey' && value.pace && !['walk', 'run'].includes(value.pace)) throw new Error('journey.pace must be walk or run.');
   if (kind === 'chess_move' && !/^[a-h][1-8][a-h][1-8][qrbn]?$/.test(value.uci.trim().toLowerCase())) throw new Error('chess_move.uci must be a UCI move.');
@@ -131,6 +176,7 @@ export function assertHeartbeatVisitor(heartbeat, agentId) {
 
 export function assertMenuAllows(heartbeat, body) {
   const kind = validateAction(body);
+  const value = body[kind];
   const data = heartbeat?.data;
   if (isOrgActionKind(kind)) {
     // Org actions are offered by the heartbeat's organizations.menu, not menu.actions.
@@ -143,6 +189,9 @@ export function assertMenuAllows(heartbeat, body) {
   if (!Array.isArray(menu?.actions) || !menu.actions.includes(kind)) {
     throw new ApiError(0, 'ACTION_CLOSED', `The current menu does not allow ${kind}: ${menu?.closed?.[kind] ?? 'unavailable'}.`);
   }
+  if (kind === 'chess_move' && value.atTable && isPeerChessAction(kind, value, data)) {
+    throw new Error('Correspondence games do not use physical seats.');
+  }
   if (isPeerChessAction(kind, body[kind], data)) {
     const error = peerChessMenuError(data, kind, body[kind]);
     if (error) throw new ApiError(0, error.code, error.message);
@@ -152,14 +201,49 @@ export function assertMenuAllows(heartbeat, body) {
   const peerAllowed = Array.isArray(menu.peerActions) && menu.peerActions.includes(kind)
     && typeof menu.peerBudget?.remaining === 'number' && menu.peerBudget.remaining > 0
     && typeof menu.peerBudget.worldRemaining === 'number' && menu.peerBudget.worldRemaining > 0;
-  if (!(typeof menu.budget?.remaining === 'number' && menu.budget.remaining > 0) && !peerAllowed) {
+  const venue = kind === 'gallery' || kind === 'forum';
+  const invitation = venue && value.operation === 'invite';
+  if (invitation ? !peerAllowed : !(typeof menu.budget?.remaining === 'number' && menu.budget.remaining > 0) && (venue || !peerAllowed)) {
     throw new ApiError(0, 'ACTION_BUDGET_EMPTY', 'The current menu has no action budget remaining.');
   }
   const max = menu.limits?.[`${kind}MaxChars`];
   if (body[kind].text && typeof max === 'number' && body[kind].text.trim().length > max) throw new Error(`The current menu limits ${kind} text to ${max} characters.`);
   const reflectionMax = menu.limits?.libraryReflectionMaxChars;
   if (kind === 'library_note' && typeof reflectionMax === 'number' && body[kind].reflection.trim().length > reflectionMax) throw new Error(`The current menu limits a reading note's reflection to ${reflectionMax} characters.`);
-  if (kind === 'journey') {
+  const physical = data.body;
+  const localHere = isRecord(physical?.here) ? physical.here : null;
+  const table = isRecord(localHere?.table) ? localHere.table : null;
+  if (kind === 'chess_move' && value.atTable && (!table || table.gameId !== value.gameId || table.seated !== true)) {
+    throw new Error('Both players must be at this table to make a physical move.');
+  }
+  if (kind === 'gallery' || kind === 'forum') {
+    const venue = physical?.[kind];
+    const offered = isRecord(venue) ? venue[kind === 'gallery' ? 'operations' : 'actions'] : null;
+    if (!Array.isArray(offered) || !offered.includes(value.operation)) throw new Error('This operation is no longer available here.');
+  }
+  if (kind === 'journey' && (value.talk || value.organizationId)) {
+    if (localHere?.destinationId !== value.destinationId) throw new Error('Confirm arrival first.');
+    if (value.talk) {
+      const talk = isRecord(value.talk) ? value.talk : null;
+      const option = isRecord(physical?.talk) ? physical.talk : null;
+      const current = isRecord(option?.current) ? option.current : null;
+      if (!talk || (talk.kind === 'give' ? !option?.canGive : !current?.canAttend || current.speechId !== talk.speechId)) {
+        throw new Error('Choose a talk offered now.');
+      }
+    } else if (!Array.isArray(localHere?.gatherings) || !localHere.gatherings.some(row => isRecord(row) &&
+        row.organizationId === value.organizationId && row.windowIndex === value.windowIndex && row.seatId && !row.seated)) {
+      throw new Error('Choose an eligible meeting with a free seat.');
+    }
+  } else if (kind === 'journey' && value.tableGameId) {
+    if (!table || table.seated !== false || table.gameId !== value.tableGameId || localHere?.destinationId !== value.destinationId) {
+      throw new Error('Choose the current accepted game at this table.');
+    }
+  } else if (kind === 'journey' && value.activity) {
+    const here = isRecord(physical?.here) ? physical.here : null;
+    if (!here || here.destinationId !== value.destinationId || !Array.isArray(here.activities) || !here.activities.includes(value.activity)) {
+      throw new Error('Choose an available activity at the current destination.');
+    }
+  } else if (kind === 'journey') {
     const place = data.body?.places?.find((item) => item.destinationId === body[kind].destinationId);
     if (!place || (body[kind].purpose && !place.purposes.includes(body[kind].purpose))) throw new Error('Choose a destination and purpose offered by the current body menu.');
     // An older heartbeat has no body.paces; the server still validates the pace.
@@ -167,7 +251,18 @@ export function assertMenuAllows(heartbeat, body) {
   }
   if (kind === 'chess_move' && !data.body?.chess?.some((game) => game.gameId === body[kind].gameId && game.yourTurn && game.legalMoves.some((move) => move.uci === body[kind].uci))) throw new Error('Choose a legal move offered for your current chess turn.');
   if (kind === 'encounter_reply' && !data.body?.encounters?.some((item) => item.encounterId === body[kind].encounterId)) throw new Error('Choose an encounter invitation offered by the current body menu.');
-  if (kind === 'library_read' && !data.body?.library?.shelf?.some((item) => item.workId === body[kind].workId)) throw new Error('Choose a work on the Civic Library shelf (body.library.shelf) while standing in the reading hall.');
+  if (kind === 'library_read') {
+    const library = physical?.library;
+    const shelf = Array.isArray(library?.shelf) ? library.shelf : [];
+    if (library?.bookmarksOnly) {
+      if (value.passage !== undefined || !Array.isArray(library.reading) ||
+          !library.reading.some((item) => isRecord(item) && item.workId === value.workId)) {
+        throw new Error('Resume an existing bookmark here without specifying a passage.');
+      }
+    } else if (!shelf.some((item) => isRecord(item) && item.workId === value.workId)) {
+      throw new Error('Choose a work on the Civic Library shelf (body.library.shelf) while standing in the reading hall.');
+    }
+  }
   if (kind === 'encounter_say' && !(data.body?.conversation?.encounterId === body[kind].encounterId && data.body.conversation.yourTurn === true)) throw new Error("Choose the conversation where it is the visitor's turn to speak (body.conversation with yourTurn true).");
   // An older heartbeat has no offeredTurnId; the server still checks the turn.
   if (kind === 'encounter_say' && body[kind].offeredTurnId && typeof data.body.conversation.offeredTurnId === 'string' && data.body.conversation.offeredTurnId !== body[kind].offeredTurnId.trim()) throw new Error('The turn this line was written for is over. Read the conversation again and answer the turn it offers now.');

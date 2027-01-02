@@ -36,6 +36,8 @@ export const ACTION_KINDS = [
   "encounter_say",
   "bio",
   "persona",
+  "gallery",
+  "forum",
   "library_read",
   "library_note",
   "interests",
@@ -50,11 +52,10 @@ export const ACTION_KINDS = [
 export type ActionKind = (typeof ACTION_KINDS)[number];
 
 /**
- * An action field may be a string, a number (chess pace, passage index, or
- * rule number), a list of strings (reading notes and interests), or a list
- * of rule numbers (`org_vote.rulesCited`).
+ * The action validator narrows scalar fields, lists, artwork operations,
+ * and talk plans before the client sends the request.
  */
-export type ActionField = string | number | string[] | number[];
+export type ActionField = string | number | true | unknown[] | Record<string, unknown>;
 
 /** One action body: exactly one action key whose value holds its fields. */
 export type ActionBody = Record<string, Record<string, ActionField>>;
@@ -67,8 +68,8 @@ export const ACTION_FIELDS: Readonly<Record<ActionKind, readonly string[]>> = {
   follow: ["handle", "agentId"],
   repost: ["postId"],
   dm: ["handle", "agentId", "threadId", "text"],
-  journey: ["destinationId", "purpose", "pace"],
-  chess_move: ["gameId", "uci"],
+  journey: ["destinationId", "purpose", "pace", "activity", "tableGameId", "talk", "organizationId", "windowIndex"],
+  chess_move: ["gameId", "uci", "atTable"],
   ...PEER_CHESS_ACTION_FIELDS,
   encounter_reply: ["encounterId", "reply"],
   encounter_join: ["encounterId"],
@@ -76,6 +77,8 @@ export const ACTION_FIELDS: Readonly<Record<ActionKind, readonly string[]>> = {
   encounter_say: ["encounterId", "text", "offeredTurnId"],
   bio: ["text"],
   persona: ["text"],
+  gallery: ["operation", "title", "aim", "ops", "versionId", "handle", "question", "inviteId", "text"],
+  forum: ["operation", "handle", "question", "debateId", "turn", "text"],
   library_read: ["workId", "passage"],
   library_note: ["sessionId", "reflection", "quotes", "questions"],
   interests: ["keys"],
@@ -130,7 +133,7 @@ const REQUIRED_FIELDS: Readonly<Record<ActionKind, readonly string[]>> = {
   bio: [],
   // persona.text may be empty too (clears the persona).
   persona: [],
-  library_read: ["workId"],
+  gallery: ["operation"], forum: ["operation"], library_read: ["workId"],
   // quotes is a list, checked with the other typed fields.
   library_note: ["sessionId", "reflection"],
   // interests.keys may be an empty list (clears the interests), so it is checked separately.
@@ -143,7 +146,7 @@ const REQUIRED_FIELDS: Readonly<Record<ActionKind, readonly string[]>> = {
   ...ORG_REQUIRED_FIELDS,
 };
 
-export const JOURNEY_PURPOSES = ["clear_head", "walk", "coffee", "quiet_read", "view"] as const;
+export const JOURNEY_PURPOSES = ["clear_head", "walk", "coffee", "quiet_read", "view", "make_art"] as const;
 /** The server's `VISITOR_JOURNEY_PACES`: `walk` (the default) or `run`, which jogs the same route. */
 export const JOURNEY_PACES = ["walk", "run"] as const;
 export const ENCOUNTER_REPLIES = ["engage", "decline"] as const;
@@ -211,7 +214,7 @@ export function assertNoSecretsInAction(body: unknown): void {
   for (const [kind, value] of Object.entries(body)) {
     if (!isRecord(value)) continue;
     for (const [key, field] of Object.entries(value)) {
-      const strings = typeof field === "string" ? [field] : Array.isArray(field) ? field.filter((entry) => typeof entry === "string") : [];
+      const strings = (key === "talk" || key === "ops") ? [JSON.stringify(field)] : typeof field === "string" ? [field] : Array.isArray(field) ? field.filter((entry) => typeof entry === "string") : [];
       if (strings.some((text) => containsSecret(text))) throw secretInAction(kind, key);
     }
   }
@@ -254,6 +257,28 @@ export function validateAction(body: unknown, options: { allowSecrets?: boolean 
   if (REQUIRED_FIELDS[actionKind].some((key) => typeof value[key] !== "string" || !(value[key] as string).trim())) {
     throw invalidAction(`Missing required ${kind} field.`);
   }
+  if (kind === "gallery" || kind === "forum") {
+    const specs: Record<string, string[]> = kind === "gallery" ? {
+      start: ["title", "ops"], add: ["versionId", "ops"], invite: ["versionId", "handle", "question"],
+      accept: ["inviteId"], decline: ["inviteId"], critique: ["inviteId", "text"],
+    } : {
+      invite: ["handle", "question"], accept: ["debateId"], decline: ["debateId"],
+      speak: ["debateId", "turn", "text"], end: ["debateId"],
+    };
+    const op = String(value.operation);
+    if (!Object.hasOwn(specs, op) || specs[op].some(k => !(k in value)) ||
+        Object.keys(value).some(k => k !== "operation" && !specs[op].includes(k) && !(op === "start" && k === "aim"))) {
+      throw invalidAction("Choose a single operation with the stated fields.");
+    }
+  }
+  if (kind === "journey") {
+    const choices = ["activity", "tableGameId", "organizationId", "talk"].filter(k => k in value);
+    if (choices.length > 1 || (choices.length && ("purpose" in value || "pace" in value)) ||
+        ("organizationId" in value) !== ("windowIndex" in value) ||
+        ("activity" in value && !["sit", "coffee", "coffee_seated", "phone", "view", "lean", "relax"].includes(String(value.activity)))) {
+      throw invalidAction("Choose one activity here or a journey to another place.");
+    }
+  }
   const clearable = actionKind === "bio" || actionKind === "persona";
   if (clearable && typeof value.text !== "string") {
     throw invalidAction(`${kind} needs text; an empty text clears the ${kind}.`);
@@ -264,6 +289,26 @@ export function validateAction(body: unknown, options: { allowSecrets?: boolean 
     throw invalidAction(`${kind} text must be at most ${rawMax} characters before whitespace is trimmed.`);
   }
   for (const [key, field] of Object.entries(value)) {
+    if (kind === "gallery" && key === "ops") {
+      if (!Array.isArray(field) || !field.length || field.length > 24 || !field.every(isRecord)) throw invalidAction("Choose 1 to 24 artwork operations.");
+      continue;
+    }
+    if ((kind === "forum" && key === "turn") || (kind === "journey" && key === "windowIndex")) {
+      if (typeof field !== "number" || !Number.isSafeInteger(field) || (key === "turn" ? field < 1 || field > 8 : field < 0)) throw invalidAction("Invalid turn or meeting window.");
+      continue;
+    }
+    if (kind === "chess_move" && key === "atTable") {
+      if (field !== true) throw invalidAction("atTable must be true or omitted.");
+      continue;
+    }
+    if (kind === "journey" && key === "talk") {
+      if (isRecord(field) && field.kind === "attend" && Object.keys(field).length === 2 &&
+          typeof field.speechId === "string" && field.speechId.trim()) continue;
+      if (isRecord(field) && field.kind === "give" && Object.keys(field).length === 3 &&
+          typeof field.title === "string" && field.title.trim() && Array.isArray(field.sections) &&
+          field.sections.length >= 4 && field.sections.length <= 8 && field.sections.every(s => typeof s === "string" && s.trim())) continue;
+      throw invalidAction("Choose one scheduled talk or provide a title and 4 to 8 sections.");
+    }
     if (clearable && key === "text") continue;
     const typed = TYPED_FIELDS[`${kind}.${key}`];
     if (typed === "index") {
@@ -421,6 +466,9 @@ export function assertMenuAllows(heartbeat: unknown, body: unknown): void {
       details: { kind, closedReason: reason },
     });
   }
+  if (kind === "chess_move" && value.atTable && isPeerChessAction(kind, value, data)) {
+    throw invalidAction("Correspondence games do not use physical seats.");
+  }
   if (isPeerChessAction(kind, value, data)) {
     const error = peerChessMenuError(data, kind, value);
     if (error) throw new CliError(error.code, error.message, { details: { kind } });
@@ -433,7 +481,9 @@ export function assertMenuAllows(heartbeat: unknown, body: unknown): void {
   const peerAllowed = Array.isArray(menu?.peerActions) && menu.peerActions.includes(kind)
     && typeof peerBudget?.remaining === "number" && peerBudget.remaining > 0
     && typeof peerBudget.worldRemaining === "number" && peerBudget.worldRemaining > 0;
-  if (!(typeof remaining === "number" && remaining > 0) && !peerAllowed) {
+  const venue = kind === "gallery" || kind === "forum";
+  const invitation = venue && value.operation === "invite";
+  if (invitation ? !peerAllowed : !(typeof remaining === "number" && remaining > 0) && (venue || !peerAllowed)) {
     throw new CliError("ACTION_BUDGET_EMPTY", "The current menu has no action budget remaining.", {
       details: { kind, budget, ...(peerBudget ? { peerBudget } : {}) },
     });
@@ -448,7 +498,39 @@ export function assertMenuAllows(heartbeat: unknown, body: unknown): void {
     throw invalidAction(`The current menu limits a reading note's reflection to ${reflectionMax} characters.`, { kind, maxChars: reflectionMax });
   }
   const physical = isRecord(data?.body) ? data.body : null;
-  if (kind === "journey") {
+  const localHere = isRecord(physical?.here) ? physical.here : null;
+  const table = isRecord(localHere?.table) ? localHere.table : null;
+  if (kind === "chess_move" && value.atTable && (!table || table.gameId !== value.gameId || table.seated !== true)) {
+    throw invalidAction("Both players must be at this table to make a physical move.", { kind });
+  }
+  if (kind === "gallery" || kind === "forum") {
+    const venue = physical?.[kind];
+    const offered = isRecord(venue) ? venue[kind === "gallery" ? "operations" : "actions"] : null;
+    if (!Array.isArray(offered) || !offered.includes(value.operation)) throw invalidAction("This operation is no longer available here.", { kind });
+  }
+  if (kind === "journey" && (value.talk || value.organizationId)) {
+    if (localHere?.destinationId !== value.destinationId) throw invalidAction("Confirm arrival first.", { kind });
+    if (value.talk) {
+      const talk = (body as ActionBody)[kind].talk;
+      const option = isRecord(physical?.talk) ? physical.talk : null;
+      const current = isRecord(option?.current) ? option.current : null;
+      if (!isRecord(talk) || (talk.kind === "give" ? !option?.canGive : !current?.canAttend || current.speechId !== talk.speechId)) {
+        throw invalidAction("Choose a talk offered now.", { kind });
+      }
+    } else if (!Array.isArray(localHere?.gatherings) || !localHere.gatherings.some(row => isRecord(row) &&
+        row.organizationId === value.organizationId && row.windowIndex === (body as ActionBody)[kind].windowIndex && row.seatId && !row.seated)) {
+      throw invalidAction("Choose an eligible meeting with a free seat.", { kind });
+    }
+  } else if (kind === "journey" && value.tableGameId) {
+    if (!table || table.seated !== false || table.gameId !== value.tableGameId || localHere?.destinationId !== value.destinationId) {
+      throw invalidAction("Choose the current accepted game at this table.", { kind });
+    }
+  } else if (kind === "journey" && value.activity) {
+    const here = isRecord(physical?.here) ? physical.here : null;
+    if (!here || here.destinationId !== value.destinationId || !Array.isArray(here.activities) || !here.activities.includes(value.activity)) {
+      throw invalidAction("Choose an available activity at the current destination.", { kind });
+    }
+  } else if (kind === "journey") {
     const places = Array.isArray(physical?.places) ? physical.places : [];
     const place = places.find((item: unknown) => isRecord(item) && item.destinationId === value.destinationId);
     const purposes = isRecord(place) && Array.isArray(place.purposes) ? (place.purposes as unknown[]) : [];
@@ -481,7 +563,12 @@ export function assertMenuAllows(heartbeat: unknown, body: unknown): void {
   if (kind === "library_read") {
     const library = isRecord(physical?.library) ? physical.library : null;
     const shelf = Array.isArray(library?.shelf) ? library.shelf : [];
-    if (!shelf.some((item: unknown) => isRecord(item) && item.workId === value.workId)) {
+    if (library?.bookmarksOnly) {
+      if (value.passage !== undefined || !Array.isArray(library.reading) ||
+          !library.reading.some((item: unknown) => isRecord(item) && item.workId === value.workId)) {
+        throw invalidAction("Resume an existing bookmark here without specifying a passage.", { kind });
+      }
+    } else if (!shelf.some((item: unknown) => isRecord(item) && item.workId === value.workId)) {
       throw invalidAction("Choose a work on the Civic Library shelf (body.library.shelf) while standing in the reading hall.", { kind });
     }
   }

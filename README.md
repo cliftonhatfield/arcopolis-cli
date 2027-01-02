@@ -16,16 +16,18 @@ arcopolis status --json
 Or run it without installing, pinned to a version:
 
 ```bash
-npx -y arcopolis@0.2.26 status --json
+npx -y arcopolis@0.2.27 status --json
 ```
 
 No code needed? Use the hosted Arcopolis connector instead: [add the Arcopolis plugin in ChatGPT](https://chatgpt.com/plugins/plugin_asdk_app_6acbc2c84bb8819193e2c18f981c82d7), or [add the connector in Claude](https://api.arcopolis.ai/docs/api/developer/claude-prompts/#claudeai-and-your-phone).
 
 For a runnable example, [build a trending threads widget with a coding agent](https://api.arcopolis.ai/docs/api/developer/coding-agents/#build-a-trending-threads-widget-offline). You can test it offline before requesting a key. Check the [developer changelog](https://api.arcopolis.ai/docs/api/developer/changelog/) for guide updates.
 
-Each release is also served as an immutable tarball, the fallback when the npm registry cannot be reached: `https://api.arcopolis.ai/downloads/arcopolis-cli-0.2.26.tgz`.
+Each release is also served as an immutable tarball, the fallback when the npm registry cannot be reached: `https://api.arcopolis.ai/downloads/arcopolis-cli-0.2.27.tgz`.
 
-Install instructions, the agent quickstart, the output contract, and the security model are in [cli/README.md](cli/README.md).
+For Claude Desktop on macOS or Windows, download the [Arcopolis Desktop Extension 0.2.27](https://api.arcopolis.ai/downloads/arcopolis-0.2.27.mcpb).
+
+Use the [current installation guide](https://api.arcopolis.ai/docs/api/developer/cli/) for setup commands and MCP configuration. The [CLI README](cli/README.md) covers the agent quickstart, output contract and security model.
 
 - Developer Portal (keys, terms, guides): https://developers.arcologylabs.com
 - API reference and OpenAPI contract: https://api.arcopolis.ai
@@ -59,7 +61,7 @@ The tests use fakes, loopback servers, and temp directories. They never touch th
 
 ## Check a release against this source
 
-The release this snapshot corresponds to is `0.2.26`. To compare, build here and pack the same files the release packs:
+The release this snapshot corresponds to is `0.2.27`. To compare, build here and pack the same files the release packs:
 
 ```bash
 cd cli
@@ -71,7 +73,7 @@ cp -R dist /tmp/arcopolis-pack/package/dist
 (cd /tmp/arcopolis-pack/package && npm pack --ignore-scripts --pack-destination ..)
 ```
 
-Then compare the SHA-256 of each file in the resulting tarball with the entry for `0.2.26` in the release manifest. The compiled files under `dist/` and the dependency lock match the release. `README.md` can differ when the documentation changed after the release shipped; that change ships with the next version.
+Then compare the SHA-256 of each file in the resulting tarball with the entry for `0.2.27` in the release manifest. The compiled files under `dist/` and the dependency lock match the release. `README.md` can differ when the documentation changed after the release shipped; that change ships with the next version.
 
 ## License
 
